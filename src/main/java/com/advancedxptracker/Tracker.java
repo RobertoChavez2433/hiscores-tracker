@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -33,6 +34,9 @@ import net.runelite.client.hiscore.HiscoreResult;
  * more try. A player checked a moment ago is skipped, so a world hop, a new login or fast clicks on
  * Refresh cost no request.</p>
  *
+ * <p>The roster is kept in the config keys {@code accounttype_<name>} of the old versions, each with
+ * the name of a {@link HiscoreEndpoint}. A name is looked up on the hiscores of its account type.</p>
+ *
  * <p>The state of the tracker is kept on the scheduler, so the public methods only hand their work
  * to it and never block. A lookup runs on the scheduler with {@link HiscoreClient#lookup}, as the
  * chat commands of RuneLite do. {@link HiscoreClient#lookupAsync} is not used: its future never
@@ -53,6 +57,23 @@ final class Tracker
 
 	/** A player checked within this time is skipped. The hiscores change only when a player logs out. */
 	static final Duration SKIP = Duration.ofMinutes(5);
+
+	/** The prefix of the config key of each tracked name. Its value is the name of a {@link HiscoreEndpoint}. */
+	static final String ROSTER_KEY = "accounttype_";
+
+	/** The config keys of the plugin. In the client, these are calls to ConfigManager on the group of the plugin. */
+	interface Settings
+	{
+		/** The keys that start with the prefix, without the name of the group. */
+		List<String> keys(String prefix);
+
+		@Nullable
+		String get(String key);
+
+		void set(String key, String value);
+
+		void unset(String key);
+	}
 
 	interface Listener
 	{
@@ -75,6 +96,7 @@ final class Tracker
 	private final SnapshotStore store;
 	private final ScheduledExecutorService scheduler;
 	private final Clock clock;
+	private final Settings settings;
 	private final Listener listener;
 
 	// Read and written on the scheduler only, after the constructor. A player is known by its key, SnapshotStore.fileName.
@@ -92,18 +114,28 @@ final class Tracker
 	@Nullable
 	private ScheduledFuture<?> pending;
 
-	/**
-	 * @param roster each tracked name, as the user wrote it, with the hiscores of its account type
-	 */
+	/** Reads the roster from the settings. */
 	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Clock clock,
-		Listener listener, Map<String, HiscoreEndpoint> roster)
+		Settings settings, Listener listener)
 	{
 		this.hiscores = hiscores;
 		this.store = store;
 		this.scheduler = scheduler;
 		this.clock = clock;
+		this.settings = settings;
 		this.listener = listener;
-		roster.forEach((name, type) -> this.roster.put(SnapshotStore.fileName(name), new Player(name, type)));
+		for (String key : settings.keys(ROSTER_KEY))
+		{
+			String name = key.substring(ROSTER_KEY.length());
+			try
+			{
+				roster.put(SnapshotStore.fileName(name), new Player(name, HiscoreEndpoint.valueOf(String.valueOf(settings.get(key)))));
+			}
+			catch (IllegalArgumentException e)
+			{
+				log.warn("Skipping the config key {}, which is not a player name with an account type", key);
+			}
+		}
 	}
 
 	/**
@@ -117,9 +149,32 @@ final class Tracker
 		scheduler.execute(() ->
 		{
 			this.self = key;
-			roster.put(key, new Player(self, type));
+			put(key, self, type);
 			pass(order());
 		});
+	}
+
+	/**
+	 * Tracks the name with the account type, in place of a tracked name that is the same player, and
+	 * looks it up: at once, or at the end of the pass that is running.
+	 *
+	 * @throws IllegalArgumentException when the name is not a player name
+	 */
+	void add(String name, HiscoreEndpoint type)
+	{
+		String key = SnapshotStore.fileName(name);
+		scheduler.execute(() ->
+		{
+			put(key, name, type);
+			pass(Collections.singletonList(key));
+		});
+	}
+
+	/** Stops tracking the player, and deletes its history. */
+	void remove(String name)
+	{
+		String key = SnapshotStore.fileName(name);
+		scheduler.execute(() -> forget(key));
 	}
 
 	/** At logout and shutdown: what is left of the pass is dropped. A lookup in progress ends first. */
@@ -190,6 +245,11 @@ final class Tracker
 	{
 		pending = null;
 		String key = queue.poll();
+		while (key != null && !roster.containsKey(key))
+		{
+			settled();
+			key = queue.poll();
+		}
 		if (key == null)
 		{
 			return;
@@ -236,6 +296,40 @@ final class Tracker
 		else
 		{
 			settled();
+		}
+	}
+
+	/** Writes the config only on a change, so that a login with the same name and type writes nothing. */
+	private void put(String key, String name, HiscoreEndpoint type)
+	{
+		Player player = new Player(name, type);
+		Player old = roster.put(key, player);
+		if (player.equals(old))
+		{
+			return;
+		}
+		if (old != null && !old.getName().equals(name))
+		{
+			settings.unset(ROSTER_KEY + old.getName());
+		}
+		settings.set(ROSTER_KEY + name, type.name());
+	}
+
+	private void forget(String key)
+	{
+		Player player = roster.remove(key);
+		if (player != null)
+		{
+			settings.unset(ROSTER_KEY + player.getName());
+		}
+		checked.remove(key);
+		try
+		{
+			store.forget(key);
+		}
+		catch (IOException e)
+		{
+			log.warn("The history of {} could not be deleted", key, e);
 		}
 	}
 

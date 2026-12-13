@@ -40,6 +40,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -51,7 +52,7 @@ public class TrackerTest
 
 	private final ManualScheduler scheduler = new ManualScheduler();
 	private final Hiscores hiscores = new Hiscores(scheduler);
-	private final Map<String, HiscoreEndpoint> roster = new LinkedHashMap<>();
+	private final Settings settings = new Settings();
 	private final List<String> updated = new ArrayList<>();
 	private final List<String> progress = new ArrayList<>();
 	private File dir;
@@ -68,7 +69,7 @@ public class TrackerTest
 	/** A name that the user added before the tracker was made. */
 	private void track(String name, HiscoreEndpoint type)
 	{
-		roster.put(name, type);
+		settings.values.put(Tracker.ROSTER_KEY + name, type.name());
 	}
 
 	/** The tracker, made at its first use, so that it reads the roster as the test set it. */
@@ -78,7 +79,7 @@ public class TrackerTest
 		{
 			return tracker;
 		}
-		tracker = new Tracker(hiscores.client(), store, scheduler, scheduler.clock(), new Tracker.Listener()
+		tracker = new Tracker(hiscores.client(), store, scheduler, scheduler.clock(), settings, new Tracker.Listener()
 		{
 			@Override
 			public void updated(String player)
@@ -91,7 +92,7 @@ public class TrackerTest
 			{
 				progress.add(done + "/" + total);
 			}
-		}, roster);
+		});
 		return tracker;
 	}
 
@@ -211,7 +212,7 @@ public class TrackerTest
 		tracker().start("B0aty", HiscoreEndpoint.HARDCORE_IRONMAN);
 		scheduler.runAll();
 
-		assertEquals(Collections.singletonList(HiscoreEndpoint.HARDCORE_IRONMAN), hiscores.endpoints);
+		assertEquals(Collections.singletonMap("accounttype_B0aty", "HARDCORE_IRONMAN"), settings.values);
 		assertEquals(Collections.singletonList("b0aty"), hiscores.requests);
 	}
 
@@ -314,6 +315,120 @@ public class TrackerTest
 		tracker().refreshAll();
 		scheduler.runAll();
 		assertEquals(4, hiscores.requests.size());
+	}
+
+	@Test
+	public void theRosterIsReadFromTheAccountTypeKeysOfTheOldVersions()
+	{
+		settings.values.put("accounttype_b0aty", "IRONMAN");
+		settings.values.put("accounttype_framed", "NORMAL");
+		settings.values.put("accounttype_not a name!", "NORMAL");
+		settings.values.put("accounttype_zed", "NO_SUCH_TYPE");
+		settings.values.put("lastSelectedPlayer", "b0aty");
+
+		tracker().refreshAll();
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("b0aty", "framed"), hiscores.requests);
+		assertEquals(Arrays.asList(HiscoreEndpoint.IRONMAN, HiscoreEndpoint.NORMAL), hiscores.endpoints);
+	}
+
+	@Test
+	public void anAddedIronmanIsKeptAndLookedUpOnTheIronmanHiscoresAtOnce()
+	{
+		tracker().add("B0aty", HiscoreEndpoint.IRONMAN);
+		scheduler.runAll();
+
+		assertEquals(Collections.singletonMap("accounttype_B0aty", "IRONMAN"), settings.values);
+		assertEquals(Collections.singletonList(HiscoreEndpoint.IRONMAN), hiscores.endpoints);
+		assertEquals(Collections.singletonList("B0aty"), updated);
+	}
+
+	@Test
+	public void aPlayerAddedDuringAPassIsLookedUpAtItsEnd()
+	{
+		track("Framed", HiscoreEndpoint.NORMAL);
+		track("Zed", HiscoreEndpoint.NORMAL);
+
+		tracker().refreshAll();
+		scheduler.runFor(Duration.ZERO);
+		tracker().add("B0aty", HiscoreEndpoint.NORMAL);
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("framed", "zed", "b0aty"), hiscores.requests);
+		assertEquals(Arrays.asList("0/2", "1/2", "1/3", "2/3", "3/3"), progress);
+	}
+
+	@Test(expected = IllegalArgumentException.class)
+	public void anAddOfSomethingThatIsNotAPlayerNameIsRefused()
+	{
+		tracker().add("not a name!", HiscoreEndpoint.NORMAL);
+	}
+
+	@Test
+	public void aRemovedPlayerIsGoneFromTheRosterAndFromDisk() throws IOException
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Framed", HiscoreEndpoint.NORMAL);
+		tracker().refreshAll();
+		scheduler.runAll();
+		assertTrue(new File(dir, "b0aty.json").exists());
+
+		tracker().remove("b0aty");
+		scheduler.runFor(Tracker.SKIP);
+		tracker().refreshAll();
+		scheduler.runAll();
+
+		assertEquals(Collections.singletonMap("accounttype_Framed", "NORMAL"), settings.values);
+		assertNull(store.latest("B0aty"));
+		assertFalse(new File(dir, "b0aty.json").exists());
+		assertEquals(Arrays.asList("b0aty", "framed", "framed"), hiscores.requests);
+	}
+
+	@Test
+	public void aLoginWithTheSameNameAndAccountTypeWritesNoConfig()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+
+		tracker().start("B0aty", HiscoreEndpoint.NORMAL);
+		scheduler.runAll();
+
+		assertEquals(0, settings.writes);
+	}
+
+	/** The config keys of the plugin, in memory. */
+	private static final class Settings implements Tracker.Settings
+	{
+		private final Map<String, String> values = new LinkedHashMap<>();
+		private int writes;
+
+		@Override
+		public List<String> keys(String prefix)
+		{
+			List<String> keys = new ArrayList<>();
+			values.keySet().stream().filter(key -> key.startsWith(prefix)).forEach(keys::add);
+			return keys;
+		}
+
+		@Override
+		public String get(String key)
+		{
+			return values.get(key);
+		}
+
+		@Override
+		public void set(String key, String value)
+		{
+			writes++;
+			values.put(key, value);
+		}
+
+		@Override
+		public void unset(String key)
+		{
+			writes++;
+			values.remove(key);
+		}
 	}
 
 	/**
