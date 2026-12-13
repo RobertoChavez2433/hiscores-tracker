@@ -36,6 +36,7 @@ public class TrackerTest
 	private final List<String> updated = new ArrayList<>();
 	private final List<String> progress = new ArrayList<>();
 	private final List<Map<String, HiscoreEndpoint>> rosters = new ArrayList<>();
+	private final List<List<String>> groups = new ArrayList<>();
 	private File dir;
 	private SnapshotStore store;
 	private Tracker tracker;
@@ -67,6 +68,12 @@ public class TrackerTest
 			public void roster(Map<String, HiscoreEndpoint> players)
 			{
 				rosters.add(new TreeMap<>(players));
+			}
+
+			@Override
+			public void group(List<String> members)
+			{
+				groups.add(members);
 			}
 
 			@Override
@@ -414,7 +421,24 @@ public class TrackerTest
 		expected.put("accounttype_Framed", "NORMAL");
 		expected.put("accounttype_Zed Member", "NORMAL");
 		expected.put(Tracker.GROUP_KEY, "b0aty,framed,zed_member");
+		expected.put(Tracker.MEMBERS_KEY, "me_myself,b0aty,framed,zed_member");
 		assertEquals(expected, settings.values);
+	}
+
+	@Test
+	public void theListenerHearsTheTrackedMembersOfTheGroupAndANewTrackerReadsThem()
+	{
+		tracker().group(Arrays.asList("B0aty", "Framed"));
+		scheduler.runAll();
+		tracker.remove("Framed");
+		scheduler.runAll();
+		assertEquals(Arrays.asList(Arrays.asList("B0aty", "Framed"), Collections.singletonList("B0aty")), groups.subList(groups.size() - 2, groups.size()));
+
+		tracker = null;
+		groups.clear();
+		tracker();
+		scheduler.runAll();
+		assertEquals(Collections.singletonList(Collections.singletonList("B0aty")), groups);
 	}
 
 	@Test
@@ -427,7 +451,7 @@ public class TrackerTest
 		tracker().group(Collections.singletonList("Framed"));
 		scheduler.runAll();
 
-		assertEquals(Arrays.asList("accounttype_Framed", Tracker.GROUP_KEY), new ArrayList<>(settings.values.keySet()));
+		assertEquals(Arrays.asList("accounttype_Framed", Tracker.GROUP_KEY, Tracker.MEMBERS_KEY), new ArrayList<>(settings.values.keySet()));
 		assertEquals("framed", settings.values.get(Tracker.GROUP_KEY));
 		assertNull(store.latest("B0aty"));
 		assertFalse(new File(dir, "b0aty.json").exists());

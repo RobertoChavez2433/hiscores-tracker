@@ -2,10 +2,12 @@ package com.advancedxptracker;
 
 import com.google.gson.Gson;
 import com.google.inject.Provides;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
@@ -21,11 +23,14 @@ import net.runelite.api.clan.ClanMember;
 import net.runelite.api.clan.ClanSettings;
 import net.runelite.api.events.ClanChannelChanged;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.RuneLite;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.SpriteManager;
 import net.runelite.client.hiscore.HiscoreClient;
 import net.runelite.client.hiscore.HiscoreEndpoint;
@@ -34,6 +39,7 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.util.AsyncBufferedImage;
 import net.runelite.client.util.ImageUtil;
 
 /**
@@ -48,6 +54,15 @@ import net.runelite.client.util.ImageUtil;
 )
 public class AdvancedXpTrackerPlugin extends Plugin
 {
+	/** The clue tiers have no sprite, so each shows the reward casket of its tier. */
+	private static final Map<HiscoreSkill, Integer> CASKETS = Map.of(
+		HiscoreSkill.CLUE_SCROLL_BEGINNER, ItemID.TRAIL_REWARD_CASKET_BEGINNER,
+		HiscoreSkill.CLUE_SCROLL_EASY, ItemID.TRAIL_REWARD_CASKET_EASY,
+		HiscoreSkill.CLUE_SCROLL_MEDIUM, ItemID.TRAIL_REWARD_CASKET_MEDIUM,
+		HiscoreSkill.CLUE_SCROLL_HARD, ItemID.TRAIL_REWARD_CASKET_HARD,
+		HiscoreSkill.CLUE_SCROLL_ELITE, ItemID.TRAIL_REWARD_CASKET_ELITE,
+		HiscoreSkill.CLUE_SCROLL_MASTER, ItemID.TRAIL_REWARD_CASKET_MASTER);
+
 	@Inject
 	private Client client;
 
@@ -73,9 +88,13 @@ public class AdvancedXpTrackerPlugin extends Plugin
 	private SpriteManager spriteManager;
 
 	@Inject
+	private ItemManager itemManager;
+
+	@Inject
 	private Gson gson;
 
 	private volatile Tracker tracker;
+	private TrackerPanel panel;
 	private NavigationButton navButton;
 	/** The account that is logged in, so that a world hop or a new region starts no pass. */
 	private long account = -1;
@@ -119,7 +138,7 @@ public class AdvancedXpTrackerPlugin extends Plugin
 
 		SnapshotStore store = new SnapshotStore(dir, gson, clock);
 		tracker = new Tracker(hiscoreClient, store, executor, clock, settings);
-		TrackerPanel panel = new TrackerPanel(store, tracker, executor, clock, this::icon, config);
+		panel = new TrackerPanel(store, tracker, executor, clock, this::icon, config);
 		navButton = NavigationButton.builder()
 			.tooltip("Hiscores Tracker")
 			.icon(ImageUtil.loadImageResource(getClass(), "/icon.png"))
@@ -161,12 +180,27 @@ public class AdvancedXpTrackerPlugin extends Plugin
 	@Subscribe
 	public void onClanChannelChanged(ClanChannelChanged event)
 	{
-		if (event.getClanId() != ClanID.GROUP_IRONMAN || !config.trackGroupIronman())
+		if (event.getClanId() == ClanID.GROUP_IRONMAN)
 		{
-			return;
+			syncGroup();
 		}
+	}
+
+	/** Turning the group setting on syncs the group at once, and turning it off hides the Group tab. */
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (AdvancedXpTrackerConfig.GROUP.equals(event.getGroup()) && "trackGroupIronman".equals(event.getKey()))
+		{
+			clientThread.invokeLater(this::syncGroup);
+			SwingUtilities.invokeLater(panel::tabs);
+		}
+	}
+
+	private void syncGroup()
+	{
 		ClanSettings group = client.getClanSettings(ClanID.GROUP_IRONMAN);
-		if (group != null)
+		if (group != null && config.trackGroupIronman())
 		{
 			tracker.group(group.getMembers().stream().map(ClanMember::getName).collect(Collectors.toList()));
 		}
@@ -218,8 +252,22 @@ public class AdvancedXpTrackerPlugin extends Plugin
 
 	private void icon(HiscoreSkill skill, JLabel label)
 	{
-		spriteManager.getSpriteAsync(skill.getSpriteId(), 0, sprite -> SwingUtilities.invokeLater(() ->
-			label.setIcon(new ImageIcon(ImageUtil.resizeImage(sprite, label.getPreferredSize().width, label.getPreferredSize().height, true)))));
+		Integer casket = CASKETS.get(skill);
+		if (casket == null)
+		{
+			spriteManager.getSpriteAsync(skill.getSpriteId(), 0, sprite -> fit(sprite, label));
+		}
+		else
+		{
+			AsyncBufferedImage image = itemManager.getImage(casket);
+			image.onLoaded(() -> fit(image, label));
+		}
+	}
+
+	private static void fit(BufferedImage image, JLabel label)
+	{
+		SwingUtilities.invokeLater(() ->
+			label.setIcon(new ImageIcon(ImageUtil.resizeImage(image, label.getPreferredSize().width, label.getPreferredSize().height, true))));
 	}
 
 	@Provides
