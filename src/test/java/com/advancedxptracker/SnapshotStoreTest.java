@@ -1,0 +1,307 @@
+package com.advancedxptracker;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+import net.runelite.api.Experience;
+import net.runelite.client.hiscore.HiscoreResult;
+import net.runelite.client.hiscore.HiscoreSkill;
+import net.runelite.client.hiscore.HiscoreSkillType;
+import net.runelite.client.hiscore.Skill;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class SnapshotStoreTest
+{
+	private static final String PLAYER = "Test Player";
+
+	@Rule
+	public TemporaryFolder folder = new TemporaryFolder();
+
+	private final Gson gson = new Gson();
+	private final MovableClock clock = new MovableClock("2026-12-12T10:00:00Z");
+	private File dir;
+
+	@Before
+	public void setUp()
+	{
+		dir = new File(folder.getRoot(), "hiscores-tracker");
+	}
+
+	@Test
+	public void recordedSnapshotIsReadBackAfterANewStart() throws IOException
+	{
+		Snapshot snapshot = snapshot(1000, 50_000L, 12);
+		assertTrue(store().record(PLAYER, snapshot));
+
+		Snapshot read = store().latest(PLAYER);
+		assertEquals(snapshot, read);
+		assertEquals(new Skill(1000, 42, 50_000L), Objects.requireNonNull(read).get(HiscoreSkill.ATTACK));
+		assertEquals(new Skill(1500, 12, -1), read.get(HiscoreSkill.BRUTUS));
+	}
+
+	@Test
+	public void nothingIsWrittenWhenTheNumbersAreTheSameAsTheLastRow() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		File file = onlyFile();
+		Files.delete(file.toPath());
+
+		clock.set("2026-12-13T10:00:00Z");
+		assertFalse(store.record(PLAYER, snapshot(1000, 50_000L, 12)));
+		assertFalse(file.exists());
+		assertEquals(0, Objects.requireNonNull(dir.list()).length);
+	}
+
+	@Test
+	public void aChangeOfRankAloneWritesNothingButIsShown() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		Files.delete(onlyFile().toPath());
+
+		clock.set("2026-12-13T10:00:00Z");
+		assertFalse(store.record(PLAYER, snapshot(1200, 50_000L, 12)));
+		assertEquals(0, Objects.requireNonNull(dir.list()).length);
+		assertEquals(1200, Objects.requireNonNull(store.latest(PLAYER).get(HiscoreSkill.ATTACK)).getRank());
+	}
+
+	@Test
+	public void aRowHoldsOnlyWhatChangedSinceTheRowBefore() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-13T10:00:00Z");
+		store.record(PLAYER, snapshot(990, 50_000L, 13));
+
+		JsonObject second = rowsOnDisk().getAsJsonObject("2026-12-13");
+		assertEquals(1, second.size());
+		assertEquals("13", second.get("BRUTUS").toString());
+		assertEquals(snapshot(990, 50_000L, 13), store().latest(PLAYER));
+	}
+
+	@Test
+	public void anEntryMissingFromALookupKeepsItsLastValue() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		Map<HiscoreSkill, Skill> onlyAttack = new EnumMap<>(HiscoreSkill.class);
+		onlyAttack.put(HiscoreSkill.ATTACK, new Skill(900, 44, 60_000L));
+		store.record(PLAYER, new Snapshot(onlyAttack));
+
+		assertEquals(new Skill(1500, 12, -1), store().latest(PLAYER).get(HiscoreSkill.BRUTUS));
+	}
+
+	@Test
+	public void levelsAreNotStoredButComeBackFromTheXp() throws IOException
+	{
+		Map<HiscoreSkill, Skill> skills = new EnumMap<>(HiscoreSkill.class);
+		skills.put(HiscoreSkill.OVERALL, new Skill(5000, 1500, 20_000_000L));
+		skills.put(HiscoreSkill.SAILING, new Skill(7000, 45, 61_512L));
+		skills.put(HiscoreSkill.ATTACK, new Skill(100, 99, 200_000_000L));
+		Snapshot snapshot = new Snapshot(skills);
+		store().record(PLAYER, snapshot);
+
+		JsonObject row = rowsOnDisk().getAsJsonObject("2026-12-12");
+		assertEquals("[1500,20000000]", row.get("OVERALL").toString());
+		assertEquals("61512", row.get("SAILING").toString());
+		assertEquals(snapshot, store().latest(PLAYER));
+	}
+
+	@Test
+	public void aYearOfDailyGainsOfAFullyRankedPlayerStaysSmall() throws IOException
+	{
+		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
+		for (HiscoreSkill skill : HiscoreSkill.values())
+		{
+			entries.put(skill, skill.getType() == HiscoreSkillType.SKILL || skill == HiscoreSkill.OVERALL
+				? new Skill(250_000, 99, 13_034_431L) : new Skill(250_000, 500, -1));
+		}
+		HiscoreSkill[] all = HiscoreSkill.values();
+		SnapshotStore store = store();
+		for (int day = 0; day < 365; day++)
+		{
+			clock.set(Instant.parse("2026-01-01T12:00:00Z").plusSeconds(day * 86_400L).toString());
+			for (HiscoreSkill skill : all)
+			{
+				Skill old = entries.get(skill);
+				entries.put(skill, new Skill(old.getRank() - 50, old.getLevel(), old.getExperience()));
+			}
+			for (int gain = 0; gain < 8; gain++)
+			{
+				HiscoreSkill skill = all[(day * 8 + gain) % all.length];
+				Skill old = entries.get(skill);
+				entries.put(skill, Snapshot.value(skill, old) == old.getExperience()
+					? new Skill(old.getRank(), old.getLevel(), old.getExperience() + 25_000)
+					: new Skill(old.getRank(), old.getLevel() + 3, -1));
+			}
+			assertTrue(store.record(PLAYER, new Snapshot(entries)));
+		}
+
+		long bytes = onlyFile().length();
+		assertTrue("A year took " + bytes + " bytes", bytes < 100_000);
+		assertEquals(365, rowsOnDisk().size());
+		assertEquals(new Snapshot(entries).entries().keySet(), store().latest(PLAYER).entries().keySet());
+	}
+
+	@Test
+	public void aSecondChangeOnTheSameUtcDayReplacesTheRowOfThatDay() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-12T23:59:59Z");
+		store.record(PLAYER, snapshot(990, 51_000L, 12));
+		assertEquals(1, rowsOnDisk().size());
+
+		clock.set("2026-12-13T00:00:00Z");
+		store.record(PLAYER, snapshot(980, 52_000L, 12));
+		JsonObject rows = rowsOnDisk();
+		assertEquals(2, rows.size());
+		assertEquals(51_000L, rows.getAsJsonObject("2026-12-12").get("ATTACK").getAsLong());
+		assertEquals(52_000L, rows.getAsJsonObject("2026-12-13").get("ATTACK").getAsLong());
+	}
+
+	@Test
+	public void entriesThatTheHiscoresDoNotRankAreNotStored() throws IOException
+	{
+		store().record(PLAYER, snapshot(1000, 50_000L, 12));
+		JsonObject row = rowsOnDisk().getAsJsonObject("2026-12-12");
+		assertEquals(2, row.size());
+		assertFalse(row.has("ZULRAH"));
+		assertFalse(row.has("WOODCUTTING"));
+	}
+
+	@Test
+	public void namesThatTheGameTreatsAsOneShareAFile() throws IOException
+	{
+		store().record("Test Player", snapshot(1000, 50_000L, 12));
+		assertEquals(snapshot(1000, 50_000L, 12), store().latest("test_player"));
+		assertArrayEquals(new String[]{"test_player.json"}, dir.list());
+	}
+
+	@Test
+	public void aPlayerWithNoFileHasNoLatestSnapshot() throws IOException
+	{
+		assertNull(store().latest(PLAYER));
+		assertFalse(dir.exists());
+	}
+
+	@Test
+	public void aNameThatIsNotAPlayerNameIsRefused() throws IOException
+	{
+		for (String name : new String[]{"../evil", "", "a/b", "thirteenchars"})
+		{
+			try
+			{
+				store().latest(name);
+			}
+			catch (IllegalArgumentException expected)
+			{
+				continue;
+			}
+			throw new AssertionError("Accepted " + name);
+		}
+	}
+
+	@Test
+	public void anUnreadableFileIsMovedAsideAndNotLost() throws IOException
+	{
+		Files.createDirectories(dir.toPath());
+		File file = new File(dir, "test_player.json");
+		Files.write(file.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
+
+		assertNull(store().latest(PLAYER));
+		assertTrue(new File(dir, "test_player.json.bad").exists());
+	}
+
+	@Test
+	public void aNameThatRuneLiteNoLongerKnowsIsSkipped() throws IOException
+	{
+		Files.createDirectories(dir.toPath());
+		Files.write(new File(dir, "test_player.json").toPath(),
+			"{\"ranks\":{\"ATTACK\":1000,\"GONE_BOSS\":5},\"days\":{\"2026-12-11\":{\"ATTACK\":50000,\"GONE_BOSS\":7}}}".getBytes(StandardCharsets.UTF_8));
+
+		Snapshot read = Objects.requireNonNull(store().latest(PLAYER));
+		assertEquals(1, read.entries().size());
+	}
+
+	private SnapshotStore store()
+	{
+		return new SnapshotStore(dir, gson, clock);
+	}
+
+	private File onlyFile()
+	{
+		File[] files = Objects.requireNonNull(dir.listFiles());
+		assertEquals(1, files.length);
+		return files[0];
+	}
+
+	private JsonObject rowsOnDisk() throws IOException
+	{
+		return gson.fromJson(new String(Files.readAllBytes(onlyFile().toPath()), StandardCharsets.UTF_8), JsonObject.class)
+			.getAsJsonObject("days");
+	}
+
+	/** A lookup answer as RuneLite gives it: a skill, a boss with its kills in the level, and unranked entries. */
+	private static Snapshot snapshot(int attackRank, long attackXp, long brutusKills)
+	{
+		Map<HiscoreSkill, Skill> skills = new EnumMap<>(HiscoreSkill.class);
+		skills.put(HiscoreSkill.ATTACK, new Skill(attackRank, Experience.getLevelForXp((int) attackXp), attackXp));
+		skills.put(HiscoreSkill.BRUTUS, new Skill(1500, (int) brutusKills, -1));
+		skills.put(HiscoreSkill.ZULRAH, new Skill(-1, -1, -1));
+		skills.put(HiscoreSkill.WOODCUTTING, new Skill(-1, 1, -1));
+		return Snapshot.of(new HiscoreResult(PLAYER, skills));
+	}
+
+	private static final class MovableClock extends Clock
+	{
+		private Instant now;
+
+		MovableClock(String now)
+		{
+			set(now);
+		}
+
+		void set(String now)
+		{
+			this.now = Instant.parse(now);
+		}
+
+		@Override
+		public ZoneId getZone()
+		{
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone)
+		{
+			return this;
+		}
+
+		@Override
+		public Instant instant()
+		{
+			return now;
+		}
+	}
+}
