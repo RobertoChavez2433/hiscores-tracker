@@ -35,6 +35,21 @@ tasks.withType(JavaCompile) {
 	options.encoding = 'UTF-8'
 }
 
+// The usual test run needs no network. LiveHiscoresCheck runs only in liveCheck.
+test {
+	exclude '**/LiveHiscoresCheck*'
+}
+
+tasks.register('liveCheck', Test) {
+	description = 'Looks up one public player on the live hiscores, and fails on a name that RuneLite does not know.'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	filter {
+		includeTestsMatching 'com.advancedxptracker.LiveHiscoresCheck'
+	}
+	outputs.upToDateWhen { false }
+}
+
 def pluginMainClass = 'com.advancedxptracker.AdvancedXpTrackerPluginTest'
 
 tasks.register('run', JavaExec) {
