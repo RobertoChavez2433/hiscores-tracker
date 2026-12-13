@@ -2,6 +2,7 @@ package com.advancedxptracker;
 
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.GridLayout;
@@ -25,11 +26,15 @@ import java.util.TreeMap;
 import java.util.concurrent.Executor;
 import java.util.function.LongFunction;
 import javax.annotation.Nullable;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JTextField;
 import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -49,7 +54,9 @@ import net.runelite.client.ui.PluginPanel;
  * the skills, bosses, clues and activities of the player.
  *
  * <p>The panel holds no data of its own. It builds a {@link PlayerView} off the client thread for
- * the player and the period on screen, and paints it. The rows are made once and only their text
+ * the player and the period on screen, and paints it again when the tracker says that the numbers
+ * of that player changed. Its buttons add, remove and refresh players through the tracker, which
+ * tells it the roster and the progress of a pass. The rows are made once and only their text
  * changes.</p>
  *
  * <p>Each number column is as wide as its widest value on screen and sits against the right edge.
@@ -58,7 +65,7 @@ import net.runelite.client.ui.PluginPanel;
  * then 12.3k, 104k, 1.23M, 200M, 4.80B.</p>
  */
 @Slf4j
-class TrackerPanel extends PluginPanel
+class TrackerPanel extends PluginPanel implements Tracker.Listener
 {
 	/** Puts the sprite of an entry on a label, now or later on the client thread. */
 	interface Icons
@@ -72,6 +79,9 @@ class TrackerPanel extends PluginPanel
 	private static final int SUMMARY_ROWS = 10;
 	/** The room beside the icon of a boss, at the width that RuneLite promises a panel. */
 	private static final int BOSS_ROOM = (PANEL_WIDTH - 2 * 4 - 2 * 2) / 3 - 2 * 4 - ICON - 4;
+	private static final HiscoreEndpoint[] TYPES = {
+		HiscoreEndpoint.NORMAL, HiscoreEndpoint.IRONMAN, HiscoreEndpoint.HARDCORE_IRONMAN, HiscoreEndpoint.ULTIMATE_IRONMAN
+	};
 	/** Names that are too long for a row. Clue names are made from the tier. */
 	private static final Map<HiscoreSkill, String> SHORT_NAMES = new EnumMap<>(HiscoreSkill.class);
 
@@ -88,12 +98,16 @@ class TrackerPanel extends PluginPanel
 	private static final DateTimeFormatter DAY_OF_YEAR = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
 	private final SnapshotStore store;
+	private final Tracker tracker;
 	private final Executor executor;
 	private final Clock clock;
 	private final Icons icons;
 	private final AdvancedXpTrackerConfig config;
 
 	private final JComboBox<String> picker = new JComboBox<>();
+	private final JButton add = new JButton("+");
+	private final JButton remove = new JButton("−");
+	private final JButton refresh = new JButton("↻");
 	private final JLabel subtitle = small(ColorScheme.LIGHT_GRAY_COLOR);
 	private final Map<PlayerView.Span, JButton> periods = new EnumMap<>(PlayerView.Span.class);
 	private final JButton previous = new JButton("‹");
@@ -102,6 +116,7 @@ class TrackerPanel extends PluginPanel
 	private final JButton fold = new JButton();
 	private final JLabel total = small(GAIN);
 	private final JPanel summary = rows();
+	private final JScrollPane scroll;
 	private final Map<HiscoreSkill, SkillRow> skills = new EnumMap<>(HiscoreSkill.class);
 	private final Map<HiscoreSkill, BossCell> bosses = new EnumMap<>(HiscoreSkill.class);
 	private final Map<HiscoreSkill, ScoreRow> clues = new EnumMap<>(HiscoreSkill.class);
@@ -113,13 +128,20 @@ class TrackerPanel extends PluginPanel
 	private int back;
 	@Nullable
 	private PlayerView shown;
+	/** The progress of the pass that is running, in place of the subtitle. */
+	@Nullable
+	private String checking;
+	/** A player just added, to be picked when the roster holds it. */
+	@Nullable
+	private String added;
 	/** The picker is being refilled, so its changes of selection are not the user's. */
 	private boolean filling;
 
-	TrackerPanel(SnapshotStore store, Executor executor, Clock clock, Icons icons, AdvancedXpTrackerConfig config)
+	TrackerPanel(SnapshotStore store, Tracker tracker, Executor executor, Clock clock, Icons icons, AdvancedXpTrackerConfig config)
 	{
 		super(false);
 		this.store = store;
+		this.tracker = tracker;
 		this.executor = executor;
 		this.clock = clock;
 		this.icons = icons;
@@ -196,24 +218,71 @@ class TrackerPanel extends PluginPanel
 
 		JPanel top = new JPanel(new BorderLayout());
 		top.add(body, BorderLayout.NORTH);
-		JScrollPane scroll = new JScrollPane(top, ScrollPaneConstants.VERTICAL_SCROLLBAR_ALWAYS, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+		scroll = new JScrollPane(top, ScrollPaneConstants.VERTICAL_SCROLLBAR_ALWAYS, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
 		scroll.getVerticalScrollBar().setUnitIncrement(16);
+		scroll.setVisible(false);
 		add(scroll, BorderLayout.CENTER);
+		tracker.listen(this);
+	}
+
+	@Override
+	public void roster(Map<String, HiscoreEndpoint> players)
+	{
+		SwingUtilities.invokeLater(() -> players(players));
+	}
+
+	@Override
+	public void updated(String player)
+	{
+		SwingUtilities.invokeLater(() ->
+		{
+			Object selected = picker.getSelectedItem();
+			if (selected != null && SnapshotStore.fileName(player).equals(SnapshotStore.fileName(selected.toString())))
+			{
+				load();
+			}
+		});
+	}
+
+	@Override
+	public void progress(int done, int total)
+	{
+		SwingUtilities.invokeLater(() ->
+		{
+			checking = done < total ? "Checking " + (done + 1) + " of " + total : null;
+			subtitle();
+		});
+	}
+
+	/** Tracks a player, and picks it when the tracker has it. */
+	void add(String name, HiscoreEndpoint type)
+	{
+		tracker.add(name, type);
+		added = name;
 	}
 
 	void players(Map<String, HiscoreEndpoint> players)
 	{
 		Object selected = picker.getSelectedItem();
+		Object pick = selected;
+		if (added != null && players.containsKey(added))
+		{
+			pick = added;
+			added = null;
+		}
 		roster = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 		roster.putAll(players);
 		filling = true;
 		picker.removeAllItems();
 		roster.keySet().forEach(picker::addItem);
-		if (selected != null)
+		if (pick != null)
 		{
-			picker.setSelectedItem(selected);
+			picker.setSelectedItem(pick);
 		}
 		filling = false;
+		remove.setEnabled(!roster.isEmpty());
+		scroll.setVisible(!roster.isEmpty());
+		subtitle();
 		if (!Objects.equals(selected, picker.getSelectedItem()))
 		{
 			picked();
@@ -223,6 +292,7 @@ class TrackerPanel extends PluginPanel
 	private void picked()
 	{
 		back = 0;
+		tracker.viewing((String) picker.getSelectedItem());
 		load();
 	}
 
@@ -261,8 +331,7 @@ class TrackerPanel extends PluginPanel
 	void show(PlayerView view)
 	{
 		shown = view;
-		Skill overall = view.getLatest().get(HiscoreSkill.OVERALL);
-		subtitle.setText(view.getType().getName() + (overall == null ? "" : " · total " + full(overall.getLevel())));
+		subtitle();
 		periods.forEach((period, button) ->
 		{
 			boolean on = period == view.getPeriod();
@@ -298,6 +367,28 @@ class TrackerPanel extends PluginPanel
 		}
 		revalidate();
 		repaint();
+	}
+
+	/** The progress of a pass while it runs, else the account type and the total level of the player on screen. */
+	private void subtitle()
+	{
+		if (checking != null)
+		{
+			subtitle.setText(checking);
+		}
+		else if (roster.isEmpty())
+		{
+			subtitle.setText("Add a player with +");
+		}
+		else if (shown == null)
+		{
+			subtitle.setText("");
+		}
+		else
+		{
+			Skill overall = shown.getLatest().get(HiscoreSkill.OVERALL);
+			subtitle.setText(shown.getType().getName() + (overall == null ? "" : " · total " + full(overall.getLevel())));
+		}
 	}
 
 	/** The title, the total XP gain and the rows of what changed in the period, unless the summary is folded. */
@@ -415,12 +506,32 @@ class TrackerPanel extends PluginPanel
 				picked();
 			}
 		});
-		header.add(picker);
+		add.setToolTipText("Add a player");
+		add.addActionListener(e -> askToAdd());
+		remove.setToolTipText("Remove the player and its history");
+		remove.setEnabled(false);
+		remove.addActionListener(e -> askToRemove());
+		refresh.setToolTipText("Look up every player again");
+		refresh.addActionListener(e -> tracker.refreshAll());
+		JPanel buttons = new JPanel(new GridLayout(1, 0, 2, 0));
+		buttons.setOpaque(false);
+		for (JButton button : new JButton[]{add, remove, refresh})
+		{
+			button.setFocusable(false);
+			button.setMargin(new Insets(0, 0, 0, 0));
+			button.setPreferredSize(new Dimension(24, 24));
+			buttons.add(button);
+		}
+		JPanel top = new JPanel(new BorderLayout(4, 0));
+		top.setOpaque(false);
+		top.add(picker, BorderLayout.CENTER);
+		top.add(buttons, BorderLayout.EAST);
+		header.add(top);
 
 		header.add(subtitle);
 
-		JPanel buttons = new JPanel(new GridLayout(1, 0, 2, 0));
-		buttons.setOpaque(false);
+		JPanel periodButtons = new JPanel(new GridLayout(1, 0, 2, 0));
+		periodButtons.setOpaque(false);
 		for (PlayerView.Span period : PlayerView.Span.values())
 		{
 			String label = period.name().charAt(0) + period.name().substring(1).toLowerCase(Locale.ROOT);
@@ -434,9 +545,9 @@ class TrackerPanel extends PluginPanel
 				load();
 			});
 			periods.put(period, button);
-			buttons.add(button);
+			periodButtons.add(button);
 		}
-		header.add(buttons);
+		header.add(periodButtons);
 
 		JPanel nav = new JPanel(new BorderLayout());
 		nav.setOpaque(false);
@@ -463,6 +574,48 @@ class TrackerPanel extends PluginPanel
 		nav.add(next, BorderLayout.EAST);
 		header.add(nav);
 		return header;
+	}
+
+	private void askToAdd()
+	{
+		JTextField name = new JTextField();
+		JComboBox<HiscoreEndpoint> type = new JComboBox<>(TYPES);
+		type.setRenderer(new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focused)
+			{
+				return super.getListCellRendererComponent(list, ((HiscoreEndpoint) value).getName(), index, selected, focused);
+			}
+		});
+		JPanel form = new JPanel(new GridLayout(0, 1, 0, 4));
+		form.add(new JLabel("Name"));
+		form.add(name);
+		form.add(new JLabel("Account type"));
+		form.add(type);
+		if (JOptionPane.showConfirmDialog(this, form, "Add a player", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION
+			|| name.getText().trim().isEmpty())
+		{
+			return;
+		}
+		try
+		{
+			add(name.getText().trim(), (HiscoreEndpoint) type.getSelectedItem());
+		}
+		catch (IllegalArgumentException e)
+		{
+			JOptionPane.showMessageDialog(this, "\"" + name.getText().trim() + "\" is not a player name.", "Add a player", JOptionPane.WARNING_MESSAGE);
+		}
+	}
+
+	private void askToRemove()
+	{
+		Object name = picker.getSelectedItem();
+		if (name != null && JOptionPane.showConfirmDialog(this, "Remove " + name + " and its history?", "Remove a player",
+			JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+		{
+			tracker.remove(name.toString());
+		}
 	}
 
 	private static JPanel section(String title, String detail)
