@@ -6,11 +6,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -382,38 +379,5 @@ public class SnapshotStoreTest
 		skills.put(HiscoreSkill.ZULRAH, new Skill(-1, -1, -1));
 		skills.put(HiscoreSkill.WOODCUTTING, new Skill(-1, 1, -1));
 		return Snapshot.of(new HiscoreResult(PLAYER, skills));
-	}
-
-	private static final class MovableClock extends Clock
-	{
-		private Instant now;
-
-		MovableClock(String now)
-		{
-			set(now);
-		}
-
-		void set(String now)
-		{
-			this.now = Instant.parse(now);
-		}
-
-		@Override
-		public ZoneId getZone()
-		{
-			return ZoneOffset.UTC;
-		}
-
-		@Override
-		public Clock withZone(ZoneId zone)
-		{
-			return this;
-		}
-
-		@Override
-		public Instant instant()
-		{
-			return now;
-		}
 	}
 }

@@ -1,0 +1,101 @@
+package com.advancedxptracker;
+
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.time.LocalDate;
+import java.util.Collections;
+import net.runelite.api.Experience;
+import net.runelite.client.hiscore.HiscoreEndpoint;
+import net.runelite.client.hiscore.HiscoreSkill;
+import net.runelite.client.hiscore.Skill;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class PlayerViewTest
+{
+	private static final String PLAYER = "Test Player";
+	private static final LocalDate TODAY = LocalDate.parse("2026-12-12");
+
+	@Rule
+	public TemporaryFolder folder = new TemporaryFolder();
+
+	private final MovableClock clock = new MovableClock("2026-12-12T10:00:00Z");
+	private SnapshotStore store;
+
+	@Before
+	public void setUp()
+	{
+		store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
+	}
+
+	@Test
+	public void theGainOfAWeekIsTheLatestMinusTheLastRowBeforeItsFirstDay() throws IOException
+	{
+		record("2026-12-05", 10_000);
+		record("2026-12-06", 12_000);
+		record("2026-12-12", 15_000);
+
+		PlayerView week = view(PlayerView.Span.WEEK, 0);
+
+		assertEquals(LocalDate.parse("2026-12-06"), week.getFirst());
+		assertEquals(TODAY, week.getLast());
+		assertEquals(Collections.singletonMap(HiscoreSkill.ATTACK, 5_000L), week.getGains());
+		assertEquals(15_000, week.getLatest().get(HiscoreSkill.ATTACK).getExperience());
+		assertTrue(week.isEarlier());
+	}
+
+	@Test
+	public void anEarlierPeriodEndsWhereTheNextOneStarts() throws IOException
+	{
+		record("2026-11-28", 10_000);
+		record("2026-12-01", 12_000);
+		record("2026-12-06", 15_000);
+
+		PlayerView week = view(PlayerView.Span.WEEK, 1);
+
+		assertEquals(LocalDate.parse("2026-11-29"), week.getFirst());
+		assertEquals(LocalDate.parse("2026-12-05"), week.getLast());
+		assertEquals(Collections.singletonMap(HiscoreSkill.ATTACK, 2_000L), week.getGains());
+		assertEquals("the newest numbers stay those of today", 15_000, week.getLatest().get(HiscoreSkill.ATTACK).getExperience());
+		assertEquals(LocalDate.parse("2025-12-13"), view(PlayerView.Span.YEAR, 0).getFirst());
+	}
+
+	@Test
+	public void aPeriodWithNoRowBeforeItHasNoGain() throws IOException
+	{
+		record("2026-12-12", 10_000);
+
+		PlayerView day = view(PlayerView.Span.DAY, 0);
+
+		assertEquals(Collections.emptyMap(), day.getGains());
+		assertFalse(day.isEarlier());
+		assertEquals(10_000, day.getLatest().get(HiscoreSkill.ATTACK).getExperience());
+	}
+
+	@Test
+	public void aPlayerNeverLookedUpHasNoNumbers() throws IOException
+	{
+		PlayerView day = view(PlayerView.Span.DAY, 0);
+
+		assertTrue(day.getLatest().isEmpty());
+		assertEquals(Collections.emptyMap(), day.getGains());
+	}
+
+	private PlayerView view(PlayerView.Span period, int back) throws IOException
+	{
+		return PlayerView.of(store, PLAYER, HiscoreEndpoint.NORMAL, period, back, TODAY);
+	}
+
+	private void record(String day, long attackXp) throws IOException
+	{
+		clock.set(day + "T12:00:00Z");
+		store.record(PLAYER, new Snapshot(Collections.singletonMap(HiscoreSkill.ATTACK,
+			new Skill(1000, Experience.getLevelForXp((int) attackXp), attackXp))));
+		clock.set("2026-12-12T10:00:00Z");
+	}
+}
