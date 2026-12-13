@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -82,6 +83,7 @@ final class SnapshotStore
 		LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
 		Snapshot before = fold(history.rows.headMap(today, false));
 		history.rows.put(today, merged.changesFrom(before));
+		dropOlderThanOneYear(history.rows, today);
 		write(key, history.rows, merged);
 		// Set after the write, so that a failed write is tried again by the next lookup.
 		newest.put(key, merged);
@@ -121,6 +123,31 @@ final class SnapshotStore
 	{
 		private Map<String, Integer> ranks;
 		private Map<String, Map<String, JsonElement>> days;
+	}
+
+	/** Deletes the file of the player, and anything moved aside for it. */
+	synchronized void forget(String player) throws IOException
+	{
+		String key = fileName(player);
+		newest.remove(key);
+		Files.deleteIfExists(file(key).toPath());
+		Files.deleteIfExists(new File(dir, key + ".json.bad").toPath());
+	}
+
+	/**
+	 * Rows from before one year ago fold into one row, on the last of their days. It holds the
+	 * numbers as they stood when the year began, so the gain of a full year can still be read.
+	 */
+	private static void dropOlderThanOneYear(TreeMap<LocalDate, Snapshot> rows, LocalDate today)
+	{
+		NavigableMap<LocalDate, Snapshot> old = rows.headMap(today.minusYears(1), false);
+		if (old.size() > 1)
+		{
+			LocalDate last = old.lastKey();
+			Snapshot folded = fold(old);
+			old.clear();
+			rows.put(last, folded);
+		}
 	}
 
 	private static Snapshot fold(Map<LocalDate, Snapshot> rows)
