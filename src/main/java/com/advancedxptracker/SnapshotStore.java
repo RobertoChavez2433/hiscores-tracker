@@ -1,0 +1,290 @@
+package com.advancedxptracker;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonPrimitive;
+import java.io.File;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.Experience;
+import net.runelite.client.hiscore.HiscoreSkill;
+import net.runelite.client.hiscore.HiscoreSkillType;
+import net.runelite.client.hiscore.Skill;
+
+/**
+ * The history of each tracked player, one small file per player.
+ *
+ * <p>A row is kept for each UTC day on which a lookup showed a new XP or score, and it holds only
+ * the XP or score of the entries that changed since the row before. Ranks are kept once, as they
+ * stood at the last write, because only the newest rank is shown. A change of rank alone writes
+ * nothing: the newest ranks are kept in memory until the next real change. Levels of skills are
+ * not stored, because they follow from the XP.</p>
+ *
+ * <p>Only the newest numbers of each player stay in memory, so that a long roster costs little heap.
+ * The rows are read from the file when a change is written. A write goes to a temporary file that
+ * then replaces the old one. Callers keep reads and writes off the client thread.</p>
+ */
+@Slf4j
+final class SnapshotStore
+{
+	private static final Pattern FILE_NAME = Pattern.compile("[a-z0-9_-]{1,12}");
+
+	private final File dir;
+	private final Gson gson;
+	private final Clock clock;
+	/** The newest numbers of each player asked for so far, which can hold newer ranks than the file. */
+	private final Map<String, Snapshot> newest = new HashMap<>();
+
+	SnapshotStore(File dir, Gson gson, Clock clock)
+	{
+		this.dir = dir;
+		this.gson = gson;
+		this.clock = clock;
+	}
+
+	/**
+	 * Keeps the snapshot as the newest numbers of the player. When an XP or a score changed, the
+	 * row of today is written, replacing a row of today that is already there.
+	 *
+	 * @return whether an XP or a score changed, so that the file was written
+	 */
+	synchronized boolean record(String player, Snapshot snapshot) throws IOException
+	{
+		String key = fileName(player);
+		Snapshot last = newest(key);
+		Snapshot merged = last.updatedBy(snapshot);
+		if (merged.changesFrom(last).isEmpty())
+		{
+			newest.put(key, merged);
+			return false;
+		}
+
+		History history = read(file(key));
+		LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+		Snapshot before = fold(history.rows.headMap(today, false));
+		history.rows.put(today, merged.changesFrom(before));
+		write(key, history.rows, merged);
+		// Set after the write, so that a failed write is tried again by the next lookup.
+		newest.put(key, merged);
+		return true;
+	}
+
+	@Nullable
+	synchronized Snapshot latest(String player) throws IOException
+	{
+		Snapshot latest = newest(fileName(player));
+		return latest.isEmpty() ? null : latest;
+	}
+
+	/** The file of a player as read: the changes of each day, with no ranks, and the fold of them with the ranks. */
+	private static final class History
+	{
+		private final TreeMap<LocalDate, Snapshot> rows = new TreeMap<>();
+		private Snapshot latest = Snapshot.EMPTY;
+	}
+
+	/** The file of a player: the rank of each entry at the last write, and the changes of each UTC day. */
+	private static final class Stored
+	{
+		private Map<String, Integer> ranks;
+		private Map<String, Map<String, JsonElement>> days;
+	}
+
+	private static Snapshot fold(Map<LocalDate, Snapshot> rows)
+	{
+		Snapshot folded = Snapshot.EMPTY;
+		for (Snapshot changes : rows.values())
+		{
+			folded = folded.updatedBy(changes);
+		}
+		return folded;
+	}
+
+	private Snapshot newest(String key) throws IOException
+	{
+		Snapshot latest = newest.get(key);
+		if (latest == null)
+		{
+			latest = read(file(key)).latest;
+			newest.put(key, latest);
+		}
+		return latest;
+	}
+
+	private History read(File file) throws IOException
+	{
+		History history = new History();
+		if (!file.exists())
+		{
+			return history;
+		}
+
+		Stored stored;
+		try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8))
+		{
+			stored = gson.fromJson(reader, Stored.class);
+		}
+		catch (JsonParseException e)
+		{
+			File aside = new File(file.getPath() + ".bad");
+			log.warn("Unreadable history file {}, moved to {}", file, aside, e);
+			Files.move(file.toPath(), aside.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			return history;
+		}
+
+		if (stored != null && stored.days != null)
+		{
+			stored.days.forEach((day, row) -> history.rows.put(LocalDate.parse(day), fromRow(row)));
+			Map<HiscoreSkill, Integer> ranks = new EnumMap<>(HiscoreSkill.class);
+			if (stored.ranks != null)
+			{
+				stored.ranks.forEach((name, rank) ->
+				{
+					HiscoreSkill skill = known(name);
+					if (skill != null)
+					{
+						ranks.put(skill, rank);
+					}
+				});
+			}
+			history.latest = fold(history.rows).withRanks(ranks);
+		}
+		return history;
+	}
+
+	private void write(String key, TreeMap<LocalDate, Snapshot> rows, Snapshot latest) throws IOException
+	{
+		Stored stored = new Stored();
+		stored.ranks = new LinkedHashMap<>();
+		latest.entries().forEach((skill, entry) ->
+		{
+			if (entry.getRank() > 0)
+			{
+				stored.ranks.put(skill.name(), entry.getRank());
+			}
+		});
+		stored.days = new LinkedHashMap<>();
+		rows.forEach((day, changes) -> stored.days.put(day.toString(), toRow(changes)));
+
+		Files.createDirectories(dir.toPath());
+		Path target = file(key).toPath();
+		Path temp = Files.createTempFile(dir.toPath(), key, ".tmp");
+		try
+		{
+			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8))
+			{
+				gson.toJson(stored, writer);
+			}
+			Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		}
+		finally
+		{
+			Files.deleteIfExists(temp);
+		}
+	}
+
+	/**
+	 * A row maps the name of each {@link HiscoreSkill} to its XP or score. Only the overall entry
+	 * is a pair of level and XP, because its level does not follow from the XP alone.
+	 */
+	private static Map<String, JsonElement> toRow(Snapshot changes)
+	{
+		Map<String, JsonElement> row = new LinkedHashMap<>();
+		changes.entries().forEach((skill, entry) ->
+		{
+			long value = Snapshot.value(skill, entry);
+			if (skill == HiscoreSkill.OVERALL)
+			{
+				JsonArray pair = new JsonArray();
+				pair.add(entry.getLevel());
+				pair.add(value);
+				row.put(skill.name(), pair);
+			}
+			else
+			{
+				row.put(skill.name(), new JsonPrimitive(value));
+			}
+		});
+		return row;
+	}
+
+	private static Snapshot fromRow(Map<String, JsonElement> row)
+	{
+		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
+		row.forEach((name, value) ->
+		{
+			HiscoreSkill skill = known(name);
+			if (skill == null || value.isJsonArray() != (skill == HiscoreSkill.OVERALL))
+			{
+				log.debug("Skipping {}, which RuneLite no longer knows", name);
+				return;
+			}
+			if (value.isJsonArray())
+			{
+				JsonArray pair = value.getAsJsonArray();
+				entries.put(skill, new Skill(-1, pair.get(0).getAsInt(), pair.get(1).getAsLong()));
+			}
+			else
+			{
+				entries.put(skill, entry(skill, value.getAsLong()));
+			}
+		});
+		return new Snapshot(entries);
+	}
+
+	/** An entry with no rank, in the shape that RuneLite gives it: XP for a skill, and the score in the level for the rest. */
+	private static Skill entry(HiscoreSkill skill, long value)
+	{
+		return skill.getType() == HiscoreSkillType.SKILL
+			? new Skill(-1, Math.min(Experience.MAX_REAL_LEVEL, Experience.getLevelForXp((int) value)), value)
+			: new Skill(-1, (int) value, -1);
+	}
+
+	@Nullable
+	private static HiscoreSkill known(String name)
+	{
+		try
+		{
+			return HiscoreSkill.valueOf(name);
+		}
+		catch (IllegalArgumentException e)
+		{
+			return null;
+		}
+	}
+
+	private File file(String key)
+	{
+		return new File(dir, key + ".json");
+	}
+
+	/** Spaces and underscores are the same in a name of the game, and case does not count. */
+	private static String fileName(String player)
+	{
+		String key = player.trim().toLowerCase(Locale.ROOT).replaceAll("[\\s\\u00a0_]+", "_");
+		if (!FILE_NAME.matcher(key).matches())
+		{
+			throw new IllegalArgumentException("Not a player name: " + player);
+		}
+		return key;
+	}
+}
