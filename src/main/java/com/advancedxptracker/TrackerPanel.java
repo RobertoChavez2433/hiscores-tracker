@@ -7,10 +7,14 @@ import java.awt.FontMetrics;
 import java.awt.GridLayout;
 import java.awt.Insets;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
@@ -19,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.Executor;
+import java.util.function.LongFunction;
 import javax.annotation.Nullable;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -40,14 +45,17 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.PluginPanel;
 
 /**
- * The side panel: the player picker, the period, then the skills of the player in that period.
+ * The side panel: the player picker, the period, then the skills, bosses, clues and activities of
+ * the player in that period.
  *
  * <p>The panel holds no data of its own. It builds a {@link PlayerView} off the client thread for
  * the player and the period on screen, and paints it. The rows are made once and only their text
  * changes.</p>
  *
  * <p>Each number column is as wide as its widest value on screen and sits against the right edge.
- * Its numbers start at the same left edge, on the first digit, and a sign hangs to the left.</p>
+ * Its numbers start at the same left edge, on the first digit, and a sign hangs to the left. Only
+ * the XP of a skill is a full figure; the other numbers are short: the full figure below 10,000,
+ * then 12.3k, 104k, 1.23M, 200M, 4.80B.</p>
  */
 @Slf4j
 class TrackerPanel extends PluginPanel
@@ -60,6 +68,20 @@ class TrackerPanel extends PluginPanel
 
 	private static final Color GAIN = ColorScheme.GRAND_EXCHANGE_PRICE;
 	private static final int ICON = 16;
+	/** The room beside the icon of a boss, at the width that RuneLite promises a panel. */
+	private static final int BOSS_ROOM = (PANEL_WIDTH - 2 * 4 - 2 * 2) / 3 - 2 * 4 - ICON - 4;
+	/** Names that are too long for a row. Clue names are made from the tier. */
+	private static final Map<HiscoreSkill, String> SHORT_NAMES = new EnumMap<>(HiscoreSkill.class);
+
+	static
+	{
+		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_HUNTER, "BH hunter");
+		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_ROGUE, "BH rogue");
+		SHORT_NAMES.put(HiscoreSkill.LAST_MAN_STANDING, "LMS");
+		SHORT_NAMES.put(HiscoreSkill.PVP_ARENA_RANK, "PvP Arena");
+		SHORT_NAMES.put(HiscoreSkill.SOUL_WARS_ZEAL, "SW zeal");
+		SHORT_NAMES.put(HiscoreSkill.COLLECTIONS_LOGGED, "Coll. log");
+	}
 	private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
 	private static final DateTimeFormatter DAY_OF_YEAR = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
@@ -75,6 +97,9 @@ class TrackerPanel extends PluginPanel
 	private final JButton next = new JButton("›");
 	private final JLabel range = new JLabel("", SwingConstants.CENTER);
 	private final Map<HiscoreSkill, SkillRow> skills = new EnumMap<>(HiscoreSkill.class);
+	private final Map<HiscoreSkill, BossCell> bosses = new EnumMap<>(HiscoreSkill.class);
+	private final Map<HiscoreSkill, ScoreRow> clues = new EnumMap<>(HiscoreSkill.class);
+	private final Map<HiscoreSkill, ScoreRow> activities = new EnumMap<>(HiscoreSkill.class);
 
 	/** The roster, by name, sorted for the picker. */
 	private Map<String, HiscoreEndpoint> roster = Collections.emptyMap();
@@ -98,18 +123,43 @@ class TrackerPanel extends PluginPanel
 		JPanel body = new JPanel(new DynamicGridLayout(0, 1));
 		body.setBackground(ColorScheme.DARK_GRAY_COLOR);
 		body.setBorder(new EmptyBorder(0, 4, 12, 4));
-		body.add(section("Skills", "Level · XP · Rank"));
-		JPanel rows = rows();
+		JPanel skillRows = rows();
+		// Rows of three: each row is as tall as its tallest cell, and the three columns are equal.
+		JPanel bossGrid = new JPanel(new DynamicGridLayout(0, 1, 0, 2));
+		bossGrid.setOpaque(false);
+		JPanel clueRows = rows();
+		JPanel activityRows = rows();
+		JPanel bossRow = null;
 		for (HiscoreSkill skill : HiscoreSkill.values())
 		{
 			if (skill.getType() == HiscoreSkillType.SKILL)
 			{
-				SkillRow row = new SkillRow(skill);
-				skills.put(skill, row);
-				rows.add(row);
+				skillRows.add(put(skills, skill, new SkillRow(skill)));
+			}
+			else if (skill.getType() == HiscoreSkillType.BOSS)
+			{
+				if (bosses.size() % 3 == 0)
+				{
+					bossRow = new JPanel(new GridLayout(1, 3, 2, 0));
+					bossRow.setOpaque(false);
+					bossGrid.add(bossRow);
+				}
+				bossRow.add(put(bosses, skill, new BossCell(skill)));
+			}
+			else if (skill.getType() == HiscoreSkillType.ACTIVITY)
+			{
+				boolean clue = skill.name().startsWith("CLUE_SCROLL_");
+				(clue ? clueRows : activityRows).add(put(clue ? clues : activities, skill, new ScoreRow(skill)));
 			}
 		}
-		body.add(rows);
+		body.add(section("Skills", "Level · XP · Rank"));
+		body.add(skillRows);
+		body.add(section("Bosses", "Kills · gained"));
+		body.add(bossGrid);
+		body.add(section("Clues", "Completed · gained"));
+		body.add(clueRows);
+		body.add(section("Activities", "Score · gained"));
+		body.add(activityRows);
 
 		JPanel top = new JPanel(new BorderLayout());
 		top.add(body, BorderLayout.NORTH);
@@ -197,6 +247,20 @@ class TrackerPanel extends PluginPanel
 			column.add(row.gain);
 		});
 		column(column);
+		bosses.forEach((skill, cell) -> cell.show(view.getLatest().get(skill), view.getGains().get(skill)));
+		for (Map<HiscoreSkill, ScoreRow> rows : Arrays.asList(clues, activities))
+		{
+			List<JLabel> scores = new ArrayList<>();
+			List<JLabel> gains = new ArrayList<>();
+			rows.forEach((skill, row) ->
+			{
+				row.show(view.getLatest().get(skill), view.getGains().get(skill));
+				scores.add(row.score);
+				gains.add(row.gain);
+			});
+			column(scores);
+			column(gains);
+		}
 		revalidate();
 		repaint();
 	}
@@ -316,10 +380,7 @@ class TrackerPanel extends PluginPanel
 			setBackground(ColorScheme.DARKER_GRAY_COLOR);
 			setBorder(new EmptyBorder(3, 8, 3, 8));
 
-			JLabel icon = new JLabel();
-			icon.setPreferredSize(new Dimension(ICON, ICON));
-			icons.show(skill, icon);
-			add(icon, BorderLayout.WEST);
+			add(icon(skill), BorderLayout.WEST);
 
 			level.setFont(FontManager.getRunescapeBoldFont());
 			level.setForeground(Color.WHITE);
@@ -351,8 +412,112 @@ class TrackerPanel extends PluginPanel
 			level.setText(entry == null ? "–" : String.valueOf(entry.getLevel()));
 			xp.setText(entry == null ? "–" : full(entry.getExperience()));
 			rank.setText(entry == null || entry.getRank() <= 0 ? "" : "#" + full(entry.getRank()));
-			this.gain.setText(gain == null || gain <= 0 ? "" : "+" + full(gain));
+			this.gain.setText(plus(gain, TrackerPanel::full));
 		}
+	}
+
+	/** A boss: its icon, then the kills and the gain, on one row when both fit and stacked when not. */
+	private final class BossCell extends JPanel
+	{
+		private final JPanel numbers = new JPanel();
+		private final JLabel kills = small(Color.WHITE);
+		private final JLabel gain = small(GAIN);
+
+		BossCell(HiscoreSkill boss)
+		{
+			super(new BorderLayout(4, 0));
+			setBackground(ColorScheme.DARKER_GRAY_COLOR);
+			setBorder(new EmptyBorder(3, 4, 3, 4));
+			setToolTipText(boss.getName());
+			add(icon(boss), BorderLayout.WEST);
+			numbers.setOpaque(false);
+			add(numbers, BorderLayout.CENTER);
+		}
+
+		void show(@Nullable Skill entry, @Nullable Long gain)
+		{
+			score(kills, entry);
+			this.gain.setText(plus(gain, TrackerPanel::brief));
+
+			FontMetrics metrics = kills.getFontMetrics(kills.getFont());
+			boolean oneRow = metrics.stringWidth(kills.getText()) + 4 + metrics.stringWidth(this.gain.getText()) <= BOSS_ROOM;
+			numbers.removeAll();
+			if (oneRow)
+			{
+				kills.setBorder(null);
+				numbers.setLayout(new BorderLayout(4, 0));
+				numbers.add(kills, BorderLayout.WEST);
+				numbers.add(this.gain, BorderLayout.CENTER);
+			}
+			else
+			{
+				// The plus sign of the gain hangs to the left of the kills.
+				kills.setBorder(new EmptyBorder(0, metrics.stringWidth("+"), 0, 0));
+				numbers.setLayout(new GridLayout(2, 1));
+				numbers.add(kills);
+				numbers.add(this.gain);
+			}
+		}
+	}
+
+	/** A clue tier or an activity: its icon, its name, then the score and the gain. */
+	private final class ScoreRow extends JPanel
+	{
+		private final JLabel score = small(Color.WHITE);
+		private final JLabel gain = small(GAIN);
+
+		ScoreRow(HiscoreSkill activity)
+		{
+			super(new BorderLayout(6, 0));
+			setBackground(ColorScheme.DARKER_GRAY_COLOR);
+			setBorder(new EmptyBorder(4, 8, 4, 8));
+			add(icon(activity), BorderLayout.WEST);
+			JLabel name = new JLabel(name(activity));
+			name.setForeground(Color.WHITE);
+			add(name, BorderLayout.CENTER);
+			JPanel numbers = line();
+			numbers.add(score, BorderLayout.WEST);
+			numbers.add(gain, BorderLayout.EAST);
+			add(numbers, BorderLayout.EAST);
+		}
+
+		void show(@Nullable Skill entry, @Nullable Long gain)
+		{
+			score(score, entry);
+			this.gain.setText(plus(gain, TrackerPanel::brief));
+		}
+	}
+
+	/** The kills or the score of an entry, which RuneLite keeps in the level, or a grey dash when it is not ranked. */
+	private static void score(JLabel label, @Nullable Skill entry)
+	{
+		int value = entry == null ? 0 : Math.max(0, entry.getLevel());
+		label.setText(value == 0 ? "–" : brief(value));
+		label.setForeground(value == 0 ? ColorScheme.LIGHT_GRAY_COLOR : Color.WHITE);
+	}
+
+	private static String name(HiscoreSkill activity)
+	{
+		if (activity.name().startsWith("CLUE_SCROLL_"))
+		{
+			String tier = activity.name().substring("CLUE_SCROLL_".length());
+			return tier.charAt(0) + tier.substring(1).toLowerCase(Locale.ROOT) + " clues";
+		}
+		return SHORT_NAMES.getOrDefault(activity, activity.getName());
+	}
+
+	private JLabel icon(HiscoreSkill skill)
+	{
+		JLabel icon = new JLabel();
+		icon.setPreferredSize(new Dimension(ICON, ICON));
+		icons.show(skill, icon);
+		return icon;
+	}
+
+	private static <T> T put(Map<HiscoreSkill, ? super T> map, HiscoreSkill skill, T component)
+	{
+		map.put(skill, component);
+		return component;
 	}
 
 	private static JPanel line()
@@ -377,24 +542,41 @@ class TrackerPanel extends PluginPanel
 	private static void column(List<JLabel> cells)
 	{
 		FontMetrics metrics = cells.get(0).getFontMetrics(cells.get(0).getFont());
-		int hang = Math.max(metrics.stringWidth("+"), metrics.stringWidth("#"));
+		int hang = 0;
 		int width = 0;
 		for (JLabel cell : cells)
 		{
-			width = Math.max(width, metrics.stringWidth(digits(cell.getText())));
+			String sign = sign(cell.getText());
+			hang = Math.max(hang, metrics.stringWidth(sign));
+			width = Math.max(width, metrics.stringWidth(cell.getText().substring(sign.length())));
 		}
 		for (JLabel cell : cells)
 		{
-			String text = cell.getText();
-			int sign = metrics.stringWidth(text.substring(0, text.length() - digits(text).length()));
-			cell.setBorder(new EmptyBorder(0, hang - sign, 0, 0));
+			cell.setBorder(new EmptyBorder(0, hang - metrics.stringWidth(sign(cell.getText())), 0, 0));
 			cell.setPreferredSize(new Dimension(hang + width, metrics.getHeight()));
 		}
 	}
 
-	private static String digits(String text)
+	private static String sign(String text)
 	{
-		return text.startsWith("+") || text.startsWith("#") ? text.substring(1) : text;
+		return text.startsWith("+") || text.startsWith("#") ? text.substring(0, 1) : "";
+	}
+
+	private static String plus(@Nullable Long gain, LongFunction<String> format)
+	{
+		return gain == null || gain <= 0 ? "" : "+" + format.apply(gain);
+	}
+
+	/** A number in at most five characters: the full figure below 10,000, then three digits and a unit. */
+	static String brief(long number)
+	{
+		if (number < 10_000)
+		{
+			return full(number);
+		}
+		BigDecimal digits = new BigDecimal(number).round(new MathContext(3, RoundingMode.DOWN));
+		int unit = number >= 1_000_000_000 ? 9 : number >= 1_000_000 ? 6 : 3;
+		return digits.movePointLeft(unit).toPlainString() + " kMB".charAt(unit / 3);
 	}
 
 	private static String full(long number)
