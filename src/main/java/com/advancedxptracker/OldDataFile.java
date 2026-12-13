@@ -14,14 +14,13 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.Skill;
 
@@ -75,16 +74,15 @@ final class OldDataFile
 	/**
 	 * Moves the hiscores rows of each player into new files under the folder of the store, as one row
 	 * for each UTC day, then renames the old file so that this runs once. Rows that the old versions
-	 * took from the game hold no bosses and no ranks, and are skipped. Run it before the store of
-	 * the plugin is made, off the client thread.
-	 *
-	 * @return the names that the old file tracked, in the case in which they were added
+	 * took from the game hold no bosses and no ranks, and are skipped. Each name is tracked in the
+	 * case in which it was added: the old versions kept its account type under its lower-case name,
+	 * or kept none for Normal. Run it before the tracker reads the roster, off the client thread.
 	 */
-	static List<String> migrate(File oldFile, File storeDir, Gson gson) throws IOException
+	static void migrate(File oldFile, File storeDir, Gson gson, Tracker.Settings settings) throws IOException
 	{
 		if (!oldFile.exists())
 		{
-			return Collections.emptyList();
+			return;
 		}
 
 		Map<String, List<OldSnapshot>> players;
@@ -100,7 +98,6 @@ final class OldDataFile
 			players = null;
 		}
 
-		List<String> names = new ArrayList<>();
 		if (players != null)
 		{
 			DayClock clock = new DayClock();
@@ -115,7 +112,7 @@ final class OldDataFile
 				try
 				{
 					move(name, snapshots, store, clock);
-					names.add(name);
+					track(name, settings);
 				}
 				catch (IllegalArgumentException e)
 				{
@@ -125,7 +122,14 @@ final class OldDataFile
 		}
 
 		Files.move(oldFile.toPath(), new File(oldFile.getPath() + ".migrated").toPath(), StandardCopyOption.REPLACE_EXISTING);
-		return names;
+	}
+
+	private static void track(String name, Tracker.Settings settings)
+	{
+		String oldKey = Tracker.ROSTER_KEY + name.toLowerCase(Locale.ROOT);
+		String type = settings.get(oldKey);
+		settings.unset(oldKey);
+		settings.set(Tracker.ROSTER_KEY + name, type == null ? HiscoreEndpoint.NORMAL.name() : type);
 	}
 
 	/** Records the last hiscores row of each UTC day, in order of day, as the store would have. */

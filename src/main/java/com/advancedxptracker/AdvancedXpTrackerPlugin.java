@@ -2,32 +2,43 @@ package com.advancedxptracker;
 
 import com.google.gson.Gson;
 import com.google.inject.Provides;
+import java.io.File;
+import java.io.IOException;
+import java.time.Clock;
+import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.Collectors;
 import javax.inject.Inject;
+import javax.swing.ImageIcon;
+import javax.swing.JLabel;
+import javax.swing.SwingUtilities;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.Skill;
+import net.runelite.api.Player;
+import net.runelite.api.clan.ClanID;
+import net.runelite.api.clan.ClanMember;
+import net.runelite.api.clan.ClanSettings;
+import net.runelite.api.events.ClanChannelChanged;
 import net.runelite.api.events.GameStateChanged;
-import net.runelite.api.events.GameTick;
-import net.runelite.api.events.StatChanged;
+import net.runelite.api.gameval.VarbitID;
+import net.runelite.client.RuneLite;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.SpriteManager;
+import net.runelite.client.hiscore.HiscoreClient;
+import net.runelite.client.hiscore.HiscoreEndpoint;
+import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.ImageUtil;
-import okhttp3.OkHttpClient;
-
-import javax.swing.SwingUtilities;
-import java.awt.image.BufferedImage;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 
 /**
- * Hiscores Tracker Plugin
- * Tracks player stats from OSRS Hiscores with historical gains tracking
+ * Builds the store, the tracker and the panel, and passes the login, the logout and the members
+ * of the group ironman to the tracker.
  */
 @Slf4j
 @PluginDescriptor(
@@ -38,19 +49,25 @@ import java.util.concurrent.ScheduledExecutorService;
 public class AdvancedXpTrackerPlugin extends Plugin
 {
 	@Inject
-	private ClientToolbar clientToolbar;
+	private Client client;
 
 	@Inject
-	private AdvancedXpTrackerConfig config;
+	private ClientThread clientThread;
+
+	@Inject
+	private ClientToolbar clientToolbar;
 
 	@Inject
 	private ConfigManager configManager;
 
 	@Inject
-	private OkHttpClient httpClient;
+	private AdvancedXpTrackerConfig config;
 
 	@Inject
-	private Client client;
+	private HiscoreClient hiscoreClient;
+
+	@Inject
+	private ScheduledExecutorService executor;
 
 	@Inject
 	private SpriteManager spriteManager;
@@ -58,260 +75,151 @@ public class AdvancedXpTrackerPlugin extends Plugin
 	@Inject
 	private Gson gson;
 
-	private StatsDataManager dataManager;
-	private HiscoresClient hiscoresClient;
-	private HiscoresPanel panel;
+	private volatile Tracker tracker;
 	private NavigationButton navButton;
-	private ScheduledExecutorService executor;
-	private ScheduledExecutorService autoFetchExecutor;
-	private AutoDailyFetchManager autoFetchManager;
-	private volatile String loggedInUsername = null;
-	private volatile int initializeTracker = 0;
-	private long lastAccountHash = -1L;
-	private volatile long lastStatChangeTime = 0;
-	private volatile boolean statsDirty = false;
-
-	private void verboseDebug(String format, Object... args)
-	{
-		if (config.verboseDebugLogging())
-		{
-			log.debug(format, args);
-		}
-	}
+	/** The account that is logged in, so that a world hop or a new region starts no pass. */
+	private long account = -1;
 
 	@Override
-	protected void startUp() throws Exception
+	protected void startUp()
 	{
-		log.info("Hiscores Tracker starting up");
+		Clock clock = Clock.systemUTC();
+		File dir = new File(RuneLite.RUNELITE_DIR, "hiscores-tracker");
+		Tracker.Settings settings = new Tracker.Settings()
+		{
+			@Override
+			public List<String> keys(String prefix)
+			{
+				String group = AdvancedXpTrackerConfig.GROUP + ".";
+				return configManager.getConfigurationKeys(group + prefix).stream()
+					.map(key -> key.substring(group.length()))
+					.collect(Collectors.toList());
+			}
 
-		// Create executor for background tasks (file I/O, gains calculations)
-		executor = Executors.newScheduledThreadPool(1);
+			@Override
+			public String get(String key)
+			{
+				return configManager.getConfiguration(AdvancedXpTrackerConfig.GROUP, key);
+			}
 
-		// Create dedicated executor for auto-fetch HTTP work (isolated from file I/O executor)
-		autoFetchExecutor = Executors.newSingleThreadScheduledExecutor();
+			@Override
+			public void set(String key, String value)
+			{
+				configManager.setConfiguration(AdvancedXpTrackerConfig.GROUP, key, value);
+			}
 
-		// Initialize data manager
-		log.debug("Initializing Stats Data Manager");
-		dataManager = new StatsDataManager(configManager, gson);
+			@Override
+			public void unset(String key)
+			{
+				configManager.unsetConfiguration(AdvancedXpTrackerConfig.GROUP, key);
+			}
+		};
+		// The scheduler runs one task at a time, so the tracker reads the roster after this.
+		executor.execute(() -> migrate(dir, settings));
 
-		// Create hiscores client
-		hiscoresClient = new HiscoresClient(httpClient, gson);
-
-		// Create UI panel
-		log.debug("Creating Hiscores Panel");
-		panel = new HiscoresPanel(hiscoresClient, dataManager, executor, autoFetchExecutor, spriteManager, configManager);
-		log.debug("Hiscores Panel created");
-
-		autoFetchManager = new AutoDailyFetchManager(
-			hiscoresClient, dataManager, autoFetchExecutor,
-			(username, stats) -> SwingUtilities.invokeLater(() -> panel.onAutoFetchCompleted(username, stats))
-		);
-
-		// Start async load; refresh player list on EDT once data is ready
-		dataManager.initialize(executor, () -> panel.refreshPlayerList());
-		log.debug("Data Manager initialization scheduled");
-
-		// Create and add navigation button
-		final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "/icon.png");
-
-		log.debug("Building navigation button");
+		SnapshotStore store = new SnapshotStore(dir, gson, clock);
+		tracker = new Tracker(hiscoreClient, store, executor, clock, settings);
+		TrackerPanel panel = new TrackerPanel(store, tracker, executor, clock, this::icon, config);
 		navButton = NavigationButton.builder()
 			.tooltip("Hiscores Tracker")
-			.icon(icon)
+			.icon(ImageUtil.loadImageResource(getClass(), "/icon.png"))
 			.priority(5)
 			.panel(panel)
 			.build();
-
 		clientToolbar.addNavigation(navButton);
-		log.debug("Navigation button added to toolbar");
+		if (client.getGameState() == GameState.LOGGED_IN)
+		{
+			account = client.getAccountHash();
+			clientThread.invokeLater(this::login);
+		}
 	}
 
 	@Override
-	protected void shutDown() throws Exception
+	protected void shutDown()
 	{
-		log.info("Hiscores Tracker shutting down");
-
-		if (panel != null)
-		{
-			panel.shutDown();
-		}
-
-		if (autoFetchManager != null)
-		{
-			autoFetchManager.shutdown();
-		}
-
-		if (autoFetchExecutor != null)
-		{
-			autoFetchExecutor.shutdownNow();
-		}
-
-		if (dataManager != null)
-		{
-			dataManager.shutdown();
-		}
-
-		if (executor != null)
-		{
-			executor.shutdownNow();
-		}
-
-		if (navButton != null)
-		{
-			clientToolbar.removeNavigation(navButton);
-		}
-
-		loggedInUsername = null;
-		lastAccountHash = -1L;
-		initializeTracker = 0;
-		statsDirty = false;
-		lastStatChangeTime = 0;
+		clientToolbar.removeNavigation(navButton);
+		tracker.stop();
+		tracker = null;
+		account = -1;
 	}
 
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
-		GameState state = event.getGameState();
-		verboseDebug("[GameState] {} (RuneLite/game lifecycle)", state.name());
-
-		if (state == GameState.LOGGED_IN)
+		if (event.getGameState() == GameState.LOGGED_IN && client.getAccountHash() != account)
 		{
-			// LOGGED_IN fires on region changes too, not just actual login.
-			// Only capture stats if the account actually changed.
-			long currentAccountHash = client.getAccountHash();
-			if (currentAccountHash != lastAccountHash)
-			{
-				lastAccountHash = currentAccountHash;
-				if (client.getLocalPlayer() == null || client.getLocalPlayer().getName() == null)
-				{
-					return;
-				}
-				String username = client.getLocalPlayer().getName();
-				loggedInUsername = username;
-				log.debug("Player logged in: '{}'", username);
-				verboseDebug("[GameState] LOGGED_IN → capturing client stats (account changed)");
-				captureClientStats();
-				autoFetchManager.onPlayerLoggedIn(username);
-			}
+			account = client.getAccountHash();
+			clientThread.invokeLater(this::login);
 		}
-		else if (state == GameState.LOGGING_IN || state == GameState.HOPPING)
+		else if (event.getGameState() == GameState.LOGIN_SCREEN && account != -1)
 		{
-			// Set initialization guard -- skip StatChanged events for 2 game ticks
-			// to avoid processing the login sync burst
-			initializeTracker = 2;
-			statsDirty = false;
-			verboseDebug("[GameState] {} → set init guard (2 ticks, skip StatChanged)", state.name());
-		}
-		else if (state == GameState.LOGIN_SCREEN)
-		{
-			if (loggedInUsername != null)
-			{
-				log.debug("Player '{}' logged out", loggedInUsername);
-				verboseDebug("[GameState] LOGIN_SCREEN → cleared logged-in user");
-				autoFetchManager.onPlayerLoggedOut();
-				loggedInUsername = null;
-				lastAccountHash = -1L;
-			}
+			account = -1;
+			tracker.stop();
 		}
 	}
 
 	@Subscribe
-	public void onGameTick(GameTick gameTick)
+	public void onClanChannelChanged(ClanChannelChanged event)
 	{
-		if (initializeTracker > 0)
+		if (event.getClanId() != ClanID.GROUP_IRONMAN || !config.trackGroupIronman())
 		{
-			int before = initializeTracker;
-			initializeTracker--;
-			if (before > 0)
-			{
-				verboseDebug("[InitGuard] ticks left={} (StatChanged will be {} accepted)", initializeTracker, initializeTracker == 0 ? "now" : "ignored until 0");
-			}
 			return;
 		}
-
-		// Debounce: capture stats after 5 seconds of no XP changes
-		if (statsDirty && System.currentTimeMillis() - lastStatChangeTime >= 5000)
+		ClanSettings group = client.getClanSettings(ClanID.GROUP_IRONMAN);
+		if (group != null)
 		{
-			statsDirty = false;
-			captureClientStats();
+			tracker.group(group.getMembers().stream().map(ClanMember::getName).collect(Collectors.toList()));
 		}
 	}
 
-	@Subscribe
-	public void onStatChanged(StatChanged statChanged)
+	/** Starts the tracker once the game knows the name of the player, which can be a few ticks after the login. */
+	private boolean login()
 	{
-		if (initializeTracker > 0)
+		Tracker tracker = this.tracker;
+		if (tracker == null || client.getGameState() != GameState.LOGGED_IN)
 		{
-			verboseDebug("[StatChanged] skipped (login sync guard, ticks left={}), skill={}", initializeTracker, statChanged.getSkill());
-			return;
+			return true;
 		}
-
-		if (loggedInUsername != null && client.getGameState() == GameState.LOGGED_IN)
+		Player player = client.getLocalPlayer();
+		if (player == null || player.getName() == null)
 		{
-			log.debug("Stat changed for '{}': {}", loggedInUsername, statChanged.getSkill());
-			lastStatChangeTime = System.currentTimeMillis();
-			statsDirty = true;
+			return false;
+		}
+		tracker.start(player.getName(), accountType());
+		return true;
+	}
+
+	private HiscoreEndpoint accountType()
+	{
+		switch (client.getVarbitValue(VarbitID.IRONMAN))
+		{
+			case 1:
+				return HiscoreEndpoint.IRONMAN;
+			case 2:
+				return HiscoreEndpoint.ULTIMATE_IRONMAN;
+			case 3:
+				return HiscoreEndpoint.HARDCORE_IRONMAN;
+			default:
+				return HiscoreEndpoint.NORMAL;
 		}
 	}
 
-	private void captureClientStats()
+	private void migrate(File dir, Tracker.Settings settings)
 	{
-		if (loggedInUsername == null || client.getGameState() != GameState.LOGGED_IN)
+		try
 		{
-			return;
+			OldDataFile.migrate(new File(RuneLite.RUNELITE_DIR, OldDataFile.NAME), dir, gson, settings);
 		}
-
-		// Phase 1: Read client API (MUST be on game thread — fast, ~50 memory reads)
-		final String username = loggedInUsername;
-		final long timestamp = System.currentTimeMillis();
-		final int[] levels = new int[Skill.values().length];
-		final long[] xps = new long[Skill.values().length];
-
-		int totalLevel = 0;
-		long totalXp = 0;
-		for (Skill skill : Skill.values())
+		catch (IOException e)
 		{
-			if (skill != Skill.OVERALL)
-			{
-				int idx = skill.ordinal();
-				levels[idx] = client.getRealSkillLevel(skill);
-				xps[idx] = client.getSkillExperience(skill);
-				totalLevel += levels[idx];
-				totalXp += xps[idx];
-			}
+			log.warn("The history of the old data file was not moved", e);
 		}
-		final int finalTotalLevel = totalLevel;
-		final long finalTotalXp = totalXp;
+	}
 
-		log.debug("Captured client stats for '{}', dispatching to executor", username);
-
-		// Phase 2: Build snapshot + persist + notify (on background executor)
-		executor.submit(() -> {
-			try
-			{
-				PlayerStats stats = new PlayerStats(username, timestamp, "client");
-				stats.setSkill("overall", -1, finalTotalLevel, finalTotalXp);
-
-				for (Skill skill : Skill.values())
-				{
-					if (skill != Skill.OVERALL)
-					{
-						String skillName = skill.getName().toLowerCase();
-						stats.setSkill(skillName, -1, levels[skill.ordinal()], xps[skill.ordinal()]);
-					}
-				}
-
-				dataManager.saveSnapshot(stats, "client");
-				log.debug("Saved client snapshot for '{}'", username);
-
-				// Notify panel on EDT
-				SwingUtilities.invokeLater(() -> panel.onClientStatsUpdated(username));
-			}
-			catch (Exception e)
-			{
-				log.error("Failed to process client stats for '{}'", username, e);
-			}
-		});
+	private void icon(HiscoreSkill skill, JLabel label)
+	{
+		spriteManager.getSpriteAsync(skill.getSpriteId(), 0, sprite ->
+			SwingUtilities.invokeLater(() -> label.setIcon(new ImageIcon(ImageUtil.resizeImage(sprite, 16, 16, true)))));
 	}
 
 	@Provides
