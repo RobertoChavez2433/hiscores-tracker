@@ -95,6 +95,20 @@ final class SnapshotStore
 		return latest.isEmpty() ? null : latest;
 	}
 
+	/**
+	 * The numbers of the player as they stood at the start of a UTC day: the fold of every row
+	 * before that day. A row of that day itself holds numbers from later in the day, so it is
+	 * never the baseline. The gain of a period is {@code latest(player).minus(asOf(player, start))}.
+	 *
+	 * @return null when the player has no row before that day
+	 */
+	@Nullable
+	synchronized Snapshot asOf(String player, LocalDate utcDay) throws IOException
+	{
+		Map<LocalDate, Snapshot> before = read(file(fileName(player))).rows.headMap(utcDay, false);
+		return before.isEmpty() ? null : fold(before);
+	}
+
 	/** The file of a player as read: the changes of each day, with no ranks, and the fold of them with the ranks. */
 	private static final class History
 	{
