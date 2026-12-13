@@ -218,8 +218,8 @@ public class AdvancedXpTrackerPlugin extends Plugin
 
 	private void icon(HiscoreSkill skill, JLabel label)
 	{
-		spriteManager.getSpriteAsync(skill.getSpriteId(), 0, sprite ->
-			SwingUtilities.invokeLater(() -> label.setIcon(new ImageIcon(ImageUtil.resizeImage(sprite, 16, 16, true)))));
+		spriteManager.getSpriteAsync(skill.getSpriteId(), 0, sprite -> SwingUtilities.invokeLater(() ->
+			label.setIcon(new ImageIcon(ImageUtil.resizeImage(sprite, label.getPreferredSize().width, label.getPreferredSize().height, true)))));
 	}
 
 	@Provides
