@@ -87,11 +87,20 @@ final class Tracker
 
 	interface Listener
 	{
+		/** The players of the roster changed: the name of each, with its account type. */
+		default void roster(Map<String, HiscoreEndpoint> players)
+		{
+		}
+
 		/** A lookup changed the numbers of the player. */
-		void updated(String player);
+		default void updated(String player)
+		{
+		}
 
 		/** The pass has checked {@code done} of its {@code total} players. It is over when both are equal. */
-		void progress(int done, int total);
+		default void progress(int done, int total)
+		{
+		}
 	}
 
 	/** A tracked player: the name as the user or the game wrote it, and the hiscores of its account type. */
@@ -107,7 +116,9 @@ final class Tracker
 	private final ScheduledExecutorService scheduler;
 	private final Clock clock;
 	private final Settings settings;
-	private final Listener listener;
+	private Listener listener = new Listener()
+	{
+	};
 
 	// Read and written on the scheduler only, after the constructor. A player is known by its key, SnapshotStore.fileName.
 	private final Map<String, Player> roster = new HashMap<>();
@@ -127,15 +138,13 @@ final class Tracker
 	private ScheduledFuture<?> pending;
 
 	/** Reads the roster from the settings. */
-	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Clock clock,
-		Settings settings, Listener listener)
+	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Clock clock, Settings settings)
 	{
 		this.hiscores = hiscores;
 		this.store = store;
 		this.scheduler = scheduler;
 		this.clock = clock;
 		this.settings = settings;
-		this.listener = listener;
 		for (String key : settings.keys(ROSTER_KEY))
 		{
 			String name = key.substring(ROSTER_KEY.length());
@@ -153,6 +162,16 @@ final class Tracker
 		{
 			group.addAll(Arrays.asList(members.split(",")));
 		}
+	}
+
+	/** Tells the listener of each change from now on, and of the roster as it is. */
+	void listen(Listener listener)
+	{
+		scheduler.execute(() ->
+		{
+			this.listener = listener;
+			listener.roster(players());
+		});
 	}
 
 	/**
@@ -384,6 +403,7 @@ final class Tracker
 			settings.unset(ROSTER_KEY + old.getName());
 		}
 		settings.set(ROSTER_KEY + name, type.name());
+		listener.roster(players());
 	}
 
 	private void forget(String key)
@@ -392,6 +412,7 @@ final class Tracker
 		if (player != null)
 		{
 			settings.unset(ROSTER_KEY + player.getName());
+			listener.roster(players());
 		}
 		checked.remove(key);
 		group.remove(key);
@@ -403,6 +424,13 @@ final class Tracker
 		{
 			log.warn("The history of {} could not be deleted", key, e);
 		}
+	}
+
+	private Map<String, HiscoreEndpoint> players()
+	{
+		Map<String, HiscoreEndpoint> players = new HashMap<>();
+		roster.values().forEach(player -> players.put(player.getName(), player.getType()));
+		return players;
 	}
 
 	/** Writes the config only on a change. */

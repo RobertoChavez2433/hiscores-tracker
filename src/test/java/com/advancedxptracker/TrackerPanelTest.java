@@ -8,6 +8,7 @@ import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.InvocationTargetException;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.swing.AbstractButton;
@@ -34,6 +36,7 @@ import net.runelite.client.hiscore.HiscoreSkillType;
 import net.runelite.client.hiscore.Skill;
 import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.ui.laf.RuneLiteLAF;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -57,6 +60,11 @@ public class TrackerPanelTest
 	public TemporaryFolder folder = new TemporaryFolder();
 
 	private final MovableClock clock = new MovableClock("2026-12-12T10:00:00Z");
+	private final ManualScheduler scheduler = new ManualScheduler();
+	private final Hiscores hiscores = new Hiscores(scheduler);
+	private final Settings settings = new Settings();
+	private SnapshotStore store;
+	private Tracker tracker;
 	private final AdvancedXpTrackerConfig config = new AdvancedXpTrackerConfig()
 	{
 		private boolean folded;
@@ -83,6 +91,12 @@ public class TrackerPanelTest
 	public static void lookAndFeel()
 	{
 		RuneLiteLAF.setup();
+	}
+
+	@Before
+	public void setUp()
+	{
+		store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
 	}
 
 	@Test
@@ -223,12 +237,11 @@ public class TrackerPanelTest
 	@Test
 	public void thePeriodButtonsAndTheArrowsShowThatPeriod() throws Exception
 	{
-		SnapshotStore store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
 		clock.set("2026-11-01T12:00:00Z");
 		store.record("Tin Whistle", snapshot(10_000));
 		clock.set("2026-12-12T10:00:00Z");
 		store.record("Tin Whistle", snapshot(15_000));
-		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES, config);
+		TrackerPanel panel = panel(Runnable::run);
 
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
@@ -255,11 +268,10 @@ public class TrackerPanelTest
 	@Test
 	public void aChangeOfTheRosterKeepsThePeriodOnScreen() throws Exception
 	{
-		SnapshotStore store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
 		clock.set("2026-11-01T12:00:00Z");
 		store.record("Tin Whistle", snapshot(10_000));
 		clock.set("2026-12-12T10:00:00Z");
-		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES, config);
+		TrackerPanel panel = panel(Runnable::run);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
 		click(panel, "Week");
@@ -279,7 +291,7 @@ public class TrackerPanelTest
 	public void aViewThatTheUserMovedAwayFromIsNotShown() throws Exception
 	{
 		List<Runnable> held = new ArrayList<>();
-		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), held::add, clock, GREY_SQUARES, config);
+		TrackerPanel panel = panel(held::add);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		held.clear();
 		button(panel, "Week").doClick();
@@ -293,10 +305,80 @@ public class TrackerPanelTest
 		assertEquals("Today", range(panel));
 	}
 
+	@Test
+	public void anAddedPlayerIsLookedUpPickedAndShown() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Adam", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		panel.add("B0aty", HiscoreEndpoint.IRONMAN);
+		scheduler.runAll();
+		settle();
+
+		assertEquals(Collections.singletonList(HiscoreEndpoint.IRONMAN), hiscores.endpoints);
+		assertEquals("B0aty", picker(panel).getSelectedItem());
+		assertTrue(texts(panel).toString(), texts(panel).stream().anyMatch(text -> text.startsWith("Ironman · total ")));
+		assertTrue(button(panel, "−").isEnabled());
+	}
+
+	@Test
+	public void aRemovedPlayerLeavesThePickerAndTheLastLeavesAHint() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "B0aty", "NORMAL");
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		assertEquals(2, picker(panel).getItemCount());
+
+		tracker.remove("B0aty");
+		scheduler.runAll();
+		settle();
+		assertEquals("Framed", picker(panel).getItemAt(0));
+		assertEquals(1, picker(panel).getItemCount());
+
+		tracker.remove("Framed");
+		scheduler.runAll();
+		settle();
+		assertEquals(0, picker(panel).getItemCount());
+		assertTrue(texts(panel).contains("Add a player with +"));
+		assertFalse(button(panel, "−").isEnabled());
+	}
+
+	@Test
+	public void refreshLooksUpThePlayerOnScreenFirstAndShowsTheProgress() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "B0aty", "NORMAL");
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		picker(panel).setSelectedItem("Framed");
+
+		button(panel, "↻").doClick();
+		scheduler.runFor(Duration.ZERO);
+		settle();
+		assertEquals(Collections.singletonList("framed"), hiscores.requests);
+		assertTrue(texts(panel).contains("Checking 2 of 2"));
+
+		scheduler.runAll();
+		settle();
+		assertEquals(Arrays.asList("framed", "b0aty"), hiscores.requests);
+		assertFalse(texts(panel).contains("Checking 2 of 2"));
+		assertTrue("the numbers of the player on screen are painted again",
+			texts(panel).stream().anyMatch(text -> text.startsWith("Normal · total ")));
+	}
+
+	/** A panel on the store and a new tracker, which builds its views with the executor. */
+	private TrackerPanel panel(Executor executor)
+	{
+		tracker = new Tracker(hiscores.client(), store, scheduler, scheduler.clock(), settings);
+		return new TrackerPanel(store, tracker, executor, clock, GREY_SQUARES, config);
+	}
+
 	/** A panel with the player of the canvas in its picker, and no history. */
 	private TrackerPanel panel() throws InterruptedException, InvocationTargetException
 	{
-		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), Runnable::run, clock, GREY_SQUARES, config);
+		TrackerPanel panel = panel(Runnable::run);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
 		return panel;
@@ -552,9 +634,13 @@ public class TrackerPanelTest
 		settle();
 	}
 
-	/** Waits for the views that the panel handed to the client thread. */
+	/**
+	 * Waits for what the panel handed to the client thread: a notice of the tracker, then the view
+	 * that its load posts in a second turn.
+	 */
 	private static void settle() throws InterruptedException, InvocationTargetException
 	{
+		SwingUtilities.invokeAndWait(() -> { });
 		SwingUtilities.invokeAndWait(() -> { });
 	}
 }
