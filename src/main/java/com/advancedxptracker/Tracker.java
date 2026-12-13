@@ -13,6 +13,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -71,6 +72,9 @@ final class Tracker
 	/** The config key that holds the players that the group added to the roster, as a list of player keys. */
 	static final String GROUP_KEY = "groupmembers";
 
+	/** The config key that holds the members of the group as the game last gave them, as a list of player keys. */
+	static final String MEMBERS_KEY = "groupnames";
+
 	/** The config keys of the plugin. In the client, these are calls to ConfigManager on the group of the plugin. */
 	interface Settings
 	{
@@ -101,6 +105,11 @@ final class Tracker
 		default void progress(int done, int total)
 		{
 		}
+
+		/** The members of the group that are tracked, by name. Empty when the game never gave a group. */
+		default void group(List<String> members)
+		{
+		}
 	}
 
 	/** A tracked player: the name as the user or the game wrote it, and the hiscores of its account type. */
@@ -124,6 +133,8 @@ final class Tracker
 	private final Map<String, Player> roster = new HashMap<>();
 	/** The players that the group added to the roster. */
 	private final Set<String> group = new TreeSet<>();
+	/** The members of the group, in the order of the game. */
+	private final Set<String> members = new LinkedHashSet<>();
 	private final Deque<String> queue = new ArrayDeque<>();
 	private final Set<String> retried = new HashSet<>();
 	private final Map<String, Instant> checked = new HashMap<>();
@@ -162,11 +173,14 @@ final class Tracker
 				log.warn("Skipping the config key {}, which is not a player name with an account type", key);
 			}
 		}
-		String members = settings.get(GROUP_KEY);
-		if (members != null && !members.isEmpty())
-		{
-			group.addAll(Arrays.asList(members.split(",")));
-		}
+		group.addAll(list(GROUP_KEY));
+		members.addAll(list(MEMBERS_KEY));
+	}
+
+	private List<String> list(String key)
+	{
+		String value = settings.get(key);
+		return value == null || value.isEmpty() ? Collections.emptyList() : Arrays.asList(value.split(","));
 	}
 
 	/** Tells the listener of each change from now on, and of the roster as it is. */
@@ -176,6 +190,7 @@ final class Tracker
 		{
 			this.listener = listener;
 			listener.roster(players());
+			listener.group(members());
 		});
 	}
 
@@ -236,7 +251,14 @@ final class Tracker
 					joined.add(key);
 				}
 			});
-			saveGroup();
+			save(GROUP_KEY, group);
+			if (!this.members.equals(names.keySet()))
+			{
+				this.members.clear();
+				this.members.addAll(names.keySet());
+				save(MEMBERS_KEY, this.members);
+			}
+			listener.group(members());
 			pass(joined);
 		});
 	}
@@ -264,7 +286,7 @@ final class Tracker
 		scheduler.execute(() ->
 		{
 			forget(key);
-			saveGroup();
+			save(GROUP_KEY, group);
 		});
 	}
 
@@ -418,6 +440,7 @@ final class Tracker
 		{
 			settings.unset(ROSTER_KEY + player.getName());
 			listener.roster(players());
+			listener.group(members());
 		}
 		checked.remove(key);
 		group.remove(key);
@@ -438,18 +461,24 @@ final class Tracker
 		return players;
 	}
 
-	/** Writes the config only on a change. */
-	private void saveGroup()
+	/** The names of the members of the group that are tracked. */
+	private List<String> members()
 	{
-		String members = String.join(",", group);
-		String saved = settings.get(GROUP_KEY);
-		if (group.isEmpty() && saved != null)
+		return members.stream().filter(roster::containsKey).map(key -> roster.get(key).getName()).collect(Collectors.toList());
+	}
+
+	/** Writes the config only on a change. */
+	private void save(String key, Set<String> keys)
+	{
+		String value = String.join(",", keys);
+		String saved = settings.get(key);
+		if (keys.isEmpty() && saved != null)
 		{
-			settings.unset(GROUP_KEY);
+			settings.unset(key);
 		}
-		else if (!group.isEmpty() && !members.equals(saved))
+		else if (!keys.isEmpty() && !value.equals(saved))
 		{
-			settings.set(GROUP_KEY, members);
+			settings.set(key, value);
 		}
 	}
 

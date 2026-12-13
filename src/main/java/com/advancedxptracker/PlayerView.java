@@ -79,6 +79,12 @@ class PlayerView
 	 */
 	List<HiscoreSkill> changed()
 	{
+		return changed(gains);
+	}
+
+	/** The entries of the gains in the order of {@link #changed()}. */
+	static List<HiscoreSkill> changed(Map<HiscoreSkill, Long> gains)
+	{
 		return gains.keySet().stream()
 			.filter(skill -> skill != HiscoreSkill.OVERALL)
 			.sorted(Comparator.comparingInt(PlayerView::group).thenComparing(skill -> -gains.get(skill)))

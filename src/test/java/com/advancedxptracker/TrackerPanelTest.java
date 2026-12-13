@@ -6,6 +6,7 @@ import java.awt.Container;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Insets;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
@@ -26,7 +27,9 @@ import javax.swing.AbstractButton;
 import javax.swing.CellRendererPane;
 import javax.swing.ImageIcon;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Experience;
 import net.runelite.client.hiscore.HiscoreEndpoint;
@@ -34,6 +37,9 @@ import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 import net.runelite.client.hiscore.Skill;
 import net.runelite.client.ui.PluginPanel;
+import net.runelite.client.ui.components.IconTextField;
+import net.runelite.client.ui.components.materialtabs.MaterialTab;
+import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
 import net.runelite.client.ui.laf.RuneLiteLAF;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -64,9 +70,16 @@ public class TrackerPanelTest
 	private final Settings settings = new Settings();
 	private SnapshotStore store;
 	private Tracker tracker;
+	private boolean groupSetting;
 	private final AdvancedXpTrackerConfig config = new AdvancedXpTrackerConfig()
 	{
 		private boolean folded;
+
+		@Override
+		public boolean trackGroupIronman()
+		{
+			return groupSetting;
+		}
 
 		@Override
 		public boolean summaryFolded()
@@ -120,7 +133,7 @@ public class TrackerPanelTest
 
 		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910", "+722,400", "90", "Prayer");
 		assertSequence(texts, "Attack", "#12,000", "13,401,234", "99", "Defence");
-		assertTrue(texts.contains("Ironman · total 2,104"));
+		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
 	}
 
 	@Test
@@ -145,7 +158,7 @@ public class TrackerPanelTest
 	}
 
 	@Test
-	public void aBossShowsItsKillsAndGainOnOneRowWhenBothFitAndStackedWhenNot() throws Exception
+	public void aBossShowsItsKillsInTheMiddleAndItsGainUnderThemWhenItHasOne() throws Exception
 	{
 		TrackerPanel panel = panel();
 		panel.show(view(State.SAMPLE));
@@ -154,15 +167,29 @@ public class TrackerPanelTest
 		List<JLabel> grid = between(panel, "▾ Bosses", "▾ Clues");
 		JLabel kills = label(grid, "212");
 		JLabel gain = label(grid, "+3");
-		assertEquals(y(panel, kills), y(panel, gain));
-		assertTrue(x(panel, gain) > x(panel, kills));
-
-		kills = label(grid, "104k");
-		gain = label(grid, "+1,450");
 		assertTrue("the gain is under the kills", y(panel, gain) > y(panel, kills));
 		assertEquals("the digits start on one edge", x(panel, kills) + kills.getInsets().left,
-			x(panel, gain) + gain.getInsets().left + gain.getFontMetrics(gain.getFont()).stringWidth("+"));
-		assertTrue("an unranked boss shows a dash", texts(panel).contains("–"));
+			x(panel, gain) + gain.getFontMetrics(gain.getFont()).stringWidth("+"));
+
+		JLabel dash = label(grid, "–");
+		Component cell = dash.getParent().getParent();
+		assertEquals("every cell is as tall", kills.getParent().getParent().getHeight(), cell.getHeight());
+		assertEquals("kills with no gain sit in the middle", cell.getHeight() / 2,
+			y(panel, dash) - y(panel, cell) + dash.getHeight() / 2, 1);
+	}
+
+	@Test
+	public void aBossAClueTierAndAnActivityTellTheirRankTotalAndGainInATooltip() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+
+		Set<String> tips = all(panel).stream().filter(JComponent.class::isInstance).map(component -> ((JComponent) component).getToolTipText())
+			.filter(tip -> tip != null).collect(Collectors.toSet());
+		assertTrue(tips.toString(), tips.contains("<html>Barrows Chests<br>Rank #1,000<br>212 kills<br>+3 this week</html>"));
+		assertTrue(tips.contains("<html>Clue Scrolls (elite)<br>Rank #1,000<br>57 completed<br>+2 this week</html>"));
+		assertTrue(tips.contains("<html>LMS - Rank<br>Rank #1,000<br>512 score<br>No gain this week</html>"));
+		assertTrue(tips.contains("<html>Clue Scrolls (master)<br>Not ranked</html>"));
 	}
 
 	@Test
@@ -184,7 +211,7 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "→ 95");
+		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
 		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
 		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+ 1 more", "▾ Skills");
 
@@ -321,18 +348,39 @@ public class TrackerPanelTest
 	}
 
 	@Test
-	public void anAddedPlayerIsLookedUpPickedAndShown() throws Exception
+	public void aNameTypedInTheSearchBarIsAddedWithTheTypePickedUnderItLookedUpAndShown() throws Exception
 	{
 		settings.values.put(Tracker.ROSTER_KEY + "Adam", "NORMAL");
 		TrackerPanel panel = panel(Runnable::run);
-		panel.add("B0aty", HiscoreEndpoint.IRONMAN);
+		assertFalse(texts(panel).contains("Ironman"));
+
+		type(panel, "B0aty");
+		MaterialTab ironman = (MaterialTab) all(panel).stream()
+			.filter(component -> component instanceof MaterialTab && "Ironman".equals(((MaterialTab) component).getToolTipText()))
+			.findFirst().orElseThrow();
+		select(ironman);
+		enter(panel);
 		scheduler.runAll();
 		settle();
 
 		assertEquals(Collections.singletonList(HiscoreEndpoint.IRONMAN), hiscores.endpoints);
 		assertEquals("B0aty", picker(panel).getSelectedItem());
-		assertTrue(texts(panel).toString(), texts(panel).stream().anyMatch(text -> text.startsWith("Ironman · total ")));
+		assertEquals("", search(panel).getText());
+		assertTrue(texts(panel).toString(), texts(panel).stream().anyMatch(text -> text.startsWith("Total ")));
 		assertTrue(button(panel, "−").isEnabled());
+	}
+
+	@Test
+	public void aNameThatIsNotAPlayerNameIsNotAddedAndSaysWhy() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		type(panel, "not a name!!");
+		enter(panel);
+		scheduler.runAll();
+		settle();
+
+		assertTrue(texts(panel).contains("\"not a name!!\" is not a player name"));
+		assertEquals(0, picker(panel).getItemCount());
 	}
 
 	@Test
@@ -345,7 +393,15 @@ public class TrackerPanelTest
 		settle();
 		assertEquals(2, picker(panel).getItemCount());
 
-		tracker.remove("B0aty");
+		picker(panel).setSelectedItem("B0aty");
+		click(panel, "−");
+		assertTrue(texts(panel).contains("Remove B0aty and its history?"));
+		click(panel, "No");
+		assertFalse(texts(panel).contains("Remove B0aty and its history?"));
+		assertEquals(2, picker(panel).getItemCount());
+
+		click(panel, "−");
+		click(panel, "Yes");
 		scheduler.runAll();
 		settle();
 		assertEquals("Framed", picker(panel).getItemAt(0));
@@ -355,7 +411,7 @@ public class TrackerPanelTest
 		scheduler.runAll();
 		settle();
 		assertEquals(0, picker(panel).getItemCount());
-		assertTrue(texts(panel).contains("Add a player with +"));
+		assertTrue(texts(panel).contains("Add a player with the search bar"));
 		assertFalse(button(panel, "−").isEnabled());
 	}
 
@@ -380,7 +436,41 @@ public class TrackerPanelTest
 		assertEquals(Arrays.asList("framed", "b0aty"), hiscores.requests);
 		assertFalse(texts(panel).contains("Checking 2 of 2"));
 		assertTrue("the numbers of the player on screen are painted again",
-			texts(panel).stream().anyMatch(text -> text.startsWith("Normal · total ")));
+			texts(panel).stream().anyMatch(text -> text.startsWith("Total ")));
+	}
+
+	@Test
+	public void theGroupTabShowsWhatEachMemberAndTheGroupGainedAndAClickShowsTheMember() throws Exception
+	{
+		clock.set("2026-12-01T12:00:00Z");
+		store.record("B0aty", snapshot(10_000));
+		store.record("Framed", snapshot(20_000));
+		clock.set("2026-12-12T10:00:00Z");
+		store.record("B0aty", snapshot(15_000));
+		store.record("Framed", snapshot(21_000));
+		settings.values.put(Tracker.ROSTER_KEY + "B0aty", "NORMAL");
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		settings.values.put(Tracker.ROSTER_KEY + "Adam", "NORMAL");
+		settings.values.put(Tracker.MEMBERS_KEY, "b0aty,framed");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		assertFalse("the tab needs the setting", texts(panel).contains("Group"));
+
+		groupSetting = true;
+		panel.tabs();
+		select((MaterialTab) reading(panel, "Group"));
+		click(panel, "Week");
+		List<String> texts = texts(panel);
+		assertSequence(texts, "▾ This week", "+6,000 XP", "B0aty", "+5,000 XP", "4 levels", "Framed", "+1,000 XP", "1 level");
+		assertSequence(texts, "▾ Group gains", "Gained · top member", "+6,000", "XP · most B0aty");
+		assertFalse("the search bar is on the Players tab", texts.contains("Total"));
+
+		Component row = reading(panel, "Framed").getParent().getParent().getParent();
+		row.dispatchEvent(new MouseEvent(row, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false));
+		settle();
+		assertEquals("Framed", picker(panel).getSelectedItem());
+		assertTrue(texts(panel).contains("+1,000"));
 	}
 
 	/** A panel on the store and a new tracker, which builds its views with the executor. */
@@ -490,9 +580,13 @@ public class TrackerPanelTest
 		return new Skill(rank, Math.min(99, Experience.getLevelForXp((int) xp)), xp);
 	}
 
+	/** A player with only Attack, so that the overall XP is the Attack XP. */
 	private static Snapshot snapshot(long attackXp)
 	{
-		return new Snapshot(Collections.singletonMap(HiscoreSkill.ATTACK, skill(1000, attackXp)));
+		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
+		entries.put(HiscoreSkill.ATTACK, skill(1000, attackXp));
+		entries.put(HiscoreSkill.OVERALL, skill(1000, attackXp));
+		return new Snapshot(entries);
 	}
 
 	/** Lays the panel out at the width of the side panel and tall enough for all of it, then paints it. */
@@ -642,6 +736,32 @@ public class TrackerPanelTest
 	private static JComboBox<String> picker(TrackerPanel panel)
 	{
 		return (JComboBox<String>) all(panel).stream().filter(JComboBox.class::isInstance).findFirst().orElseThrow();
+	}
+
+	private static IconTextField search(TrackerPanel panel)
+	{
+		return (IconTextField) all(panel).stream().filter(IconTextField.class::isInstance).findFirst().orElseThrow();
+	}
+
+	/** Types in the search bar, on the client thread as the bar asks. */
+	private static void type(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException
+	{
+		SwingUtilities.invokeAndWait(() -> search(panel).setText(text));
+		settle();
+	}
+
+	private static void select(MaterialTab tab) throws InterruptedException, InvocationTargetException
+	{
+		SwingUtilities.invokeAndWait(() -> ((MaterialTabGroup) tab.getParent()).select(tab));
+		settle();
+	}
+
+	/** Presses Enter in the search bar. */
+	private static void enter(TrackerPanel panel) throws InterruptedException, InvocationTargetException
+	{
+		JTextField field = all(search(panel)).stream().filter(JTextField.class::isInstance).map(JTextField.class::cast).findFirst().orElseThrow();
+		SwingUtilities.invokeAndWait(field::postActionEvent);
+		settle();
 	}
 
 	private static AbstractButton button(TrackerPanel panel, String text)
