@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
@@ -300,6 +301,52 @@ public class SnapshotStoreTest
 
 		Map<HiscoreSkill, Long> gains = new Snapshot(now).minus(new Snapshot(base));
 		assertEquals(Collections.singletonMap(HiscoreSkill.ZULRAH, 7L), gains);
+	}
+
+	@Test
+	public void theYearViewHasAFullYearAndOlderRowsGo() throws IOException
+	{
+		LocalDate first = LocalDate.parse("2025-11-01");
+		LocalDate today = LocalDate.parse("2026-12-12");
+		SnapshotStore store = store();
+		for (LocalDate day = first; !day.isAfter(today); day = day.plusDays(1))
+		{
+			clock.set(day + "T12:00:00Z");
+			store.record(PLAYER, snapshot(1000, xpOn(first, day), 12));
+		}
+
+		LocalDate yearStart = today.minusYears(1);
+		SnapshotStore restarted = store();
+		assertEquals(unranked(xpOn(first, yearStart.minusDays(1)), 12), restarted.asOf(PLAYER, yearStart));
+		assertEquals(366L * 1_000, (long) restarted.latest(PLAYER).minus(restarted.asOf(PLAYER, yearStart)).get(HiscoreSkill.ATTACK));
+		assertEquals(snapshot(1000, xpOn(first, today), 12), restarted.latest(PLAYER));
+
+		JsonObject rows = rowsOnDisk();
+		assertEquals(367, rows.size());
+		assertTrue(rows.has(yearStart.minusDays(1).toString()));
+		assertFalse(rows.has(yearStart.minusDays(2).toString()));
+		assertEquals(2, rows.getAsJsonObject(yearStart.minusDays(1).toString()).size());
+	}
+
+	@Test
+	public void aRemovedPlayerLeavesNothingOnDisk() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		store.record("other", snapshot(2000, 70_000L, 3));
+		Files.write(new File(dir, "test_player.json.bad").toPath(), new byte[]{1});
+
+		store.forget("TEST PLAYER");
+
+		assertArrayEquals(new String[]{"other.json"}, dir.list());
+		assertNull(store.latest(PLAYER));
+		assertNull(store().latest(PLAYER));
+		assertEquals(snapshot(2000, 70_000L, 3), store().latest("other"));
+	}
+
+	private static long xpOn(LocalDate first, LocalDate day)
+	{
+		return 50_000L + 1_000L * ChronoUnit.DAYS.between(first, day);
 	}
 
 	private SnapshotStore store()
