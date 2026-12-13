@@ -120,7 +120,7 @@ final class Tracker
 	{
 	};
 
-	// Read and written on the scheduler only, after the constructor. A player is known by its key, SnapshotStore.fileName.
+	// Read and written on the scheduler only. A player is known by its key, SnapshotStore.fileName.
 	private final Map<String, Player> roster = new HashMap<>();
 	/** The players that the group added to the roster. */
 	private final Set<String> group = new TreeSet<>();
@@ -137,7 +137,7 @@ final class Tracker
 	@Nullable
 	private ScheduledFuture<?> pending;
 
-	/** Reads the roster from the settings. */
+	/** Reads the roster from the settings, on the scheduler, after the tasks given to it before. */
 	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Clock clock, Settings settings)
 	{
 		this.hiscores = hiscores;
@@ -145,6 +145,11 @@ final class Tracker
 		this.scheduler = scheduler;
 		this.clock = clock;
 		this.settings = settings;
+		scheduler.execute(this::load);
+	}
+
+	private void load()
+	{
 		for (String key : settings.keys(ROSTER_KEY))
 		{
 			String name = key.substring(ROSTER_KEY.length());

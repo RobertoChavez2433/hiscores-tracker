@@ -11,8 +11,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import net.runelite.client.hiscore.HiscoreSkill;
@@ -37,6 +35,7 @@ public class OldDataFileTest
 	public TemporaryFolder folder = new TemporaryFolder();
 
 	private final Gson gson = new Gson();
+	private final Settings settings = new Settings();
 	private File oldFile;
 	private File dir;
 
@@ -51,10 +50,14 @@ public class OldDataFileTest
 	public void aUserWhoUpdatesKeepsTheHistoryAndTheTrackedNames() throws IOException
 	{
 		copyRecordedFile();
+		settings.set(Tracker.ROSTER_KEY + "iron friend", "IRONMAN");
 
-		List<String> names = OldDataFile.migrate(oldFile, dir, gson);
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 
-		assertEquals(new HashSet<>(Arrays.asList("Test Player", "Iron Friend", "Own Account")), new HashSet<>(names));
+		assertEquals(Map.of(
+			Tracker.ROSTER_KEY + "Test Player", "NORMAL",
+			Tracker.ROSTER_KEY + "Iron Friend", "IRONMAN",
+			Tracker.ROSTER_KEY + "Own Account", "NORMAL"), settings.values);
 		SnapshotStore store = store();
 		Snapshot latest = Objects.requireNonNull(store.latest("Test Player"));
 		assertEquals(20_003_000L, latest.get(HiscoreSkill.ATTACK).getExperience());
@@ -75,7 +78,7 @@ public class OldDataFileTest
 	public void theLastHiscoresRowOfEachUtcDayIsKeptAndRowsFromTheGameAreSkipped() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, dir, gson);
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 
 		SnapshotStore store = store();
 		assertNull(store.asOf("Test Player", LocalDate.parse("2026-11-01")));
@@ -87,7 +90,7 @@ public class OldDataFileTest
 	public void everyKeyOfTheOldVersionsThatRuneLiteKnowsIsMoved() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, dir, gson);
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 
 		// 113 old keys, less two unranked entries and four that RuneLite does not list:
 		// Grid Points, Deadman Points and the two legacy Bounty Hunter entries.
@@ -103,21 +106,23 @@ public class OldDataFileTest
 	{
 		copyRecordedFile();
 		byte[] original = Files.readAllBytes(oldFile.toPath());
-		OldDataFile.migrate(oldFile, dir, gson);
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 
 		File migrated = new File(folder.getRoot(), OldDataFile.NAME + ".migrated");
 		assertFalse(oldFile.exists());
 		assertTrue(Arrays.equals(original, Files.readAllBytes(migrated.toPath())));
 
 		long written = new File(dir, "test_player.json").lastModified();
-		assertTrue(OldDataFile.migrate(oldFile, dir, gson).isEmpty());
+		int writes = settings.writes;
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 		assertEquals(written, new File(dir, "test_player.json").lastModified());
+		assertEquals(writes, settings.writes);
 	}
 
 	@Test
 	public void aUserWithNoOldFileHasNothingToMove() throws IOException
 	{
-		assertTrue(OldDataFile.migrate(oldFile, dir, gson).isEmpty());
+		OldDataFile.migrate(oldFile, dir, gson, settings);
 		assertFalse(dir.exists());
 	}
 
@@ -126,7 +131,8 @@ public class OldDataFileTest
 	{
 		Files.write(oldFile.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
 
-		assertTrue(OldDataFile.migrate(oldFile, dir, gson).isEmpty());
+		OldDataFile.migrate(oldFile, dir, gson, settings);
+		assertTrue(settings.values.isEmpty());
 		assertFalse(oldFile.exists());
 		assertTrue(new File(folder.getRoot(), OldDataFile.NAME + ".migrated").exists());
 	}
