@@ -50,8 +50,8 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.PluginPanel;
 
 /**
- * The side panel: the player picker, the period, a summary of what changed in it that folds, then
- * the skills, bosses, clues and activities of the player.
+ * The side panel: the player picker, the period, a summary of what changed in it, then
+ * the skills, bosses, clues and activities of the player. Each part collapses from its title.
  *
  * <p>The panel holds no data of its own. It builds a {@link PlayerView} off the client thread for
  * the player and the period on screen, and paints it again when the tracker says that the numbers
@@ -113,7 +113,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private final JButton previous = new JButton("‹");
 	private final JButton next = new JButton("›");
 	private final JLabel range = new JLabel("", SwingConstants.CENTER);
-	private final JButton fold = new JButton();
+	private final JButton fold = foldButton();
 	private final JLabel total = small(GAIN);
 	private final JPanel summary = rows();
 	private final JScrollPane scroll;
@@ -183,13 +183,6 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 				(clue ? clueRows : activityRows).add(put(clue ? clues : activities, skill, new ScoreRow(skill)));
 			}
 		}
-		fold.setHorizontalAlignment(SwingConstants.LEFT);
-		fold.setFont(FontManager.getRunescapeBoldFont());
-		fold.setForeground(Color.WHITE);
-		fold.setContentAreaFilled(false);
-		fold.setBorderPainted(false);
-		fold.setFocusable(false);
-		fold.setBorder(new EmptyBorder(0, 0, 0, 0));
 		fold.addActionListener(e ->
 		{
 			config.summaryFolded(!config.summaryFolded());
@@ -207,14 +200,10 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		foldRow.add(total, BorderLayout.EAST);
 		body.add(foldRow);
 		body.add(summary);
-		body.add(section("Skills", "Level · XP · Rank"));
-		body.add(skillRows);
-		body.add(section("Bosses", "Kills · gained"));
-		body.add(bossGrid);
-		body.add(section("Clues", "Completed · gained"));
-		body.add(clueRows);
-		body.add(section("Activities", "Score · gained"));
-		body.add(activityRows);
+		body.add(section("Skills", "Level · XP · Rank", skillRows));
+		body.add(section("Bosses", "Kills · gained", bossGrid));
+		body.add(section("Clues", "Completed · gained", clueRows));
+		body.add(section("Activities", "Score · gained", activityRows));
 
 		JPanel top = new JPanel(new BorderLayout());
 		top.add(body, BorderLayout.NORTH);
@@ -618,19 +607,41 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 	}
 
-	private static JPanel section(String title, String detail)
+	private static JPanel section(String title, String detail, JPanel content)
 	{
-		JPanel section = new JPanel(new BorderLayout());
-		section.setOpaque(false);
-		section.setBorder(new EmptyBorder(12, 4, 4, 4));
-		JLabel name = new JLabel(title);
-		name.setFont(FontManager.getRunescapeBoldFont());
-		name.setForeground(Color.WHITE);
+		JButton name = foldButton();
+		name.setText("▾ " + title);
+		name.addActionListener(e ->
+		{
+			content.setVisible(!content.isVisible());
+			name.setText((content.isVisible() ? "▾ " : "▸ ") + title);
+		});
 		JLabel columns = small(ColorScheme.LIGHT_GRAY_COLOR);
 		columns.setText(detail);
-		section.add(name, BorderLayout.WEST);
-		section.add(columns, BorderLayout.EAST);
+		JPanel head = new JPanel(new BorderLayout());
+		head.setOpaque(false);
+		head.setBorder(new EmptyBorder(12, 4, 4, 4));
+		head.add(name, BorderLayout.WEST);
+		head.add(columns, BorderLayout.EAST);
+
+		JPanel section = new JPanel(new BorderLayout());
+		section.setOpaque(false);
+		section.add(head, BorderLayout.NORTH);
+		section.add(content, BorderLayout.CENTER);
 		return section;
+	}
+
+	private static JButton foldButton()
+	{
+		JButton button = new JButton();
+		button.setHorizontalAlignment(SwingConstants.LEFT);
+		button.setFont(FontManager.getRunescapeBoldFont());
+		button.setForeground(Color.WHITE);
+		button.setContentAreaFilled(false);
+		button.setBorderPainted(false);
+		button.setFocusable(false);
+		button.setBorder(new EmptyBorder(0, 0, 0, 0));
+		return button;
 	}
 
 	private static JPanel rows()
