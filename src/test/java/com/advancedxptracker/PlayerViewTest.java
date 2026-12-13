@@ -62,6 +62,7 @@ public class PlayerViewTest
 		assertEquals(LocalDate.parse("2026-12-05"), week.getLast());
 		assertEquals(Collections.singletonMap(HiscoreSkill.ATTACK, 2_000L), week.getGains());
 		assertEquals("the newest numbers stay those of today", 15_000, week.getLatest().get(HiscoreSkill.ATTACK).getExperience());
+		assertEquals(12_000, week.getEnd().get(HiscoreSkill.ATTACK).getExperience());
 		assertEquals(LocalDate.parse("2025-12-13"), view(PlayerView.Span.YEAR, 0).getFirst());
 	}
 
