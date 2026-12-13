@@ -4,6 +4,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.GridLayout;
 import java.awt.Insets;
@@ -75,6 +76,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 	private static final Color GAIN = ColorScheme.GRAND_EXCHANGE_PRICE;
 	private static final int ICON = 16;
+	private static final int SKILL_ICON = 20;
 	/** The most rows of the summary. The rest are counted on one more row. */
 	private static final int SUMMARY_ROWS = 10;
 	/** The room beside the icon of a boss, at the width that RuneLite promises a panel. */
@@ -655,9 +657,9 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	{
 		private final JLabel level = new JLabel();
 		private final JLabel name = new JLabel();
-		private final JLabel rank = small(ColorScheme.LIGHT_GRAY_COLOR);
-		private final JLabel xp = small(ColorScheme.LIGHT_GRAY_COLOR);
-		private final JLabel gain = small(GAIN);
+		private final JLabel rank = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
+		private final JLabel xp = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
+		private final JLabel gain = label(FontManager.getRunescapeFont(), GAIN);
 
 		SkillRow(HiscoreSkill skill)
 		{
@@ -665,12 +667,12 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			setBackground(ColorScheme.DARKER_GRAY_COLOR);
 			setBorder(new EmptyBorder(3, 8, 3, 8));
 
-			add(icon(skill), BorderLayout.WEST);
+			add(icon(skill, SKILL_ICON), BorderLayout.WEST);
 
-			level.setFont(FontManager.getRunescapeBoldFont());
+			level.setFont(FontManager.getRunescapeSmallFont());
 			level.setForeground(Color.WHITE);
-			FontMetrics bold = level.getFontMetrics(level.getFont());
-			level.setPreferredSize(new Dimension(bold.stringWidth("99"), bold.getHeight()));
+			FontMetrics metrics = level.getFontMetrics(level.getFont());
+			level.setPreferredSize(new Dimension(metrics.stringWidth("99"), metrics.getHeight()));
 			name.setForeground(Color.WHITE);
 			name.setText(skill.getName());
 
@@ -793,8 +795,13 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 	private JLabel icon(HiscoreSkill skill)
 	{
+		return icon(skill, ICON);
+	}
+
+	private JLabel icon(HiscoreSkill skill, int size)
+	{
 		JLabel icon = new JLabel();
-		icon.setPreferredSize(new Dimension(ICON, ICON));
+		icon.setPreferredSize(new Dimension(size, size));
 		icons.show(skill, icon);
 		return icon;
 	}
@@ -814,8 +821,13 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 	private static JLabel small(Color color)
 	{
+		return label(FontManager.getRunescapeSmallFont(), color);
+	}
+
+	private static JLabel label(Font font, Color color)
+	{
 		JLabel label = new JLabel();
-		label.setFont(FontManager.getRunescapeSmallFont());
+		label.setFont(font);
 		label.setForeground(color);
 		return label;
 	}
