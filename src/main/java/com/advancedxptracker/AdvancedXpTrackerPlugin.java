@@ -40,6 +40,7 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.AsyncBufferedImage;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.util.ImageUtil;
 
 /**
@@ -49,6 +50,7 @@ import net.runelite.client.util.ImageUtil;
 @Slf4j
 @PluginDescriptor(
 	name = "Hiscores Tracker",
+	internalName = "hiscores-tracker",
 	description = "Track the hiscores of you and your friends, with gains by day, week, month and year.",
 	tags = {"hiscores", "stats", "tracking", "gains", "xp", "experience", "skills", "bosses", "clues"}
 )
@@ -100,10 +102,10 @@ public class AdvancedXpTrackerPlugin extends Plugin
 	private long account = -1;
 
 	@Override
-	protected void startUp()
+	protected void startUp() throws IOException
 	{
 		Clock clock = Clock.systemUTC();
-		File dir = new File(RuneLite.RUNELITE_DIR, "hiscores-tracker");
+		Filepath dir = getPluginDirectory();
 		Tracker.Settings settings = new Tracker.Settings()
 		{
 			@Override
@@ -238,7 +240,7 @@ public class AdvancedXpTrackerPlugin extends Plugin
 		}
 	}
 
-	private void migrate(File dir, Tracker.Settings settings)
+	private void migrate(Filepath dir, Tracker.Settings settings)
 	{
 		try
 		{

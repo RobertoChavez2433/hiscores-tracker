@@ -18,6 +18,7 @@ import net.runelite.client.hiscore.HiscoreResult;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 import net.runelite.client.hiscore.Skill;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -198,6 +199,17 @@ public class SnapshotStoreTest
 	}
 
 	@Test
+	public void aPlayerNamedAfterADeviceOfWindowsStillHasAFile() throws IOException
+	{
+		store().record("Con", snapshot(1000, 50_000L, 12));
+		assertEquals(snapshot(1000, 50_000L, 12), store().latest("con"));
+		assertArrayEquals(new String[]{"con_.json"}, dir.list());
+
+		store().forget("Con");
+		assertArrayEquals(new String[0], dir.list());
+	}
+
+	@Test
 	public void aPlayerWithNoFileHasNoLatestSnapshot() throws IOException
 	{
 		assertNull(store().latest(PLAYER));
@@ -348,7 +360,7 @@ public class SnapshotStoreTest
 
 	private SnapshotStore store()
 	{
-		return new SnapshotStore(dir, gson, clock);
+		return new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, clock);
 	}
 
 	private File onlyFile()

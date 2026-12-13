@@ -5,13 +5,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonPrimitive;
-import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -30,6 +26,7 @@ import net.runelite.api.Experience;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 import net.runelite.client.hiscore.Skill;
+import net.runelite.client.util.Filepath;
 
 /**
  * The history of each tracked player, one small file per player.
@@ -42,20 +39,21 @@ import net.runelite.client.hiscore.Skill;
  *
  * <p>Only the newest numbers of each player stay in memory, so that a long roster costs little heap.
  * The rows are read from the file when a change is written. A write goes to a temporary file that
- * then replaces the old one. Callers keep reads and writes off the client thread.</p>
+ * then replaces the old one. Files are read and written through {@link Filepath}, in the folder of
+ * the plugin. Callers keep reads and writes off the client thread.</p>
  */
 @Slf4j
 final class SnapshotStore
 {
 	private static final Pattern FILE_NAME = Pattern.compile("[a-z0-9_-]{1,12}");
 
-	private final File dir;
+	private final Filepath dir;
 	private final Gson gson;
 	private final Clock clock;
 	/** The newest numbers of each player asked for so far, which can hold newer ranks than the file. */
 	private final Map<String, Snapshot> newest = new HashMap<>();
 
-	SnapshotStore(File dir, Gson gson, Clock clock)
+	SnapshotStore(Filepath dir, Gson gson, Clock clock)
 	{
 		this.dir = dir;
 		this.gson = gson;
@@ -130,8 +128,8 @@ final class SnapshotStore
 	{
 		String key = fileName(player);
 		newest.remove(key);
-		Files.deleteIfExists(file(key).toPath());
-		Files.deleteIfExists(new File(dir, key + ".json.bad").toPath());
+		file(key).deleteIfExists();
+		aside(file(key)).deleteIfExists();
 	}
 
 	/**
@@ -171,7 +169,7 @@ final class SnapshotStore
 		return latest;
 	}
 
-	private History read(File file) throws IOException
+	private History read(Filepath file) throws IOException
 	{
 		History history = new History();
 		if (!file.exists())
@@ -180,15 +178,15 @@ final class SnapshotStore
 		}
 
 		Stored stored;
-		try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8))
+		try (Reader reader = file.openBufferedReader())
 		{
 			stored = gson.fromJson(reader, Stored.class);
 		}
 		catch (JsonParseException e)
 		{
-			File aside = new File(file.getPath() + ".bad");
+			Filepath aside = aside(file);
 			log.warn("Unreadable history file {}, moved to {}", file, aside, e);
-			Files.move(file.toPath(), aside.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			file.moveTo(aside, StandardCopyOption.REPLACE_EXISTING);
 			return history;
 		}
 
@@ -226,20 +224,20 @@ final class SnapshotStore
 		stored.days = new LinkedHashMap<>();
 		rows.forEach((day, changes) -> stored.days.put(day.toString(), toRow(changes)));
 
-		Files.createDirectories(dir.toPath());
-		Path target = file(key).toPath();
-		Path temp = Files.createTempFile(dir.toPath(), key, ".tmp");
+		dir.createDirectories();
+		Filepath target = file(key);
+		Filepath temp = dir.createTempFile(target.getFileName(), ".tmp");
 		try
 		{
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8))
+			try (Writer writer = temp.openBufferedWriter())
 			{
 				gson.toJson(stored, writer);
 			}
-			Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			temp.moveTo(target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 		}
 		finally
 		{
-			Files.deleteIfExists(temp);
+			temp.deleteIfExists();
 		}
 	}
 
@@ -313,9 +311,27 @@ final class SnapshotStore
 		}
 	}
 
-	private File file(String key)
+	/**
+	 * The file of a player. A name that Windows reserves, such as con or aux, is a valid player name
+	 * that {@link Filepath} refuses, so its file gets an underscore. A trailing underscore is a
+	 * trailing space in a name of the game, which no player has, so no two players share a file.
+	 */
+	private Filepath file(String key)
 	{
-		return new File(dir, key + ".json");
+		try
+		{
+			return dir.joinSegment(key + ".json");
+		}
+		catch (IllegalArgumentException e)
+		{
+			return dir.joinSegment(key + "_.json");
+		}
+	}
+
+	/** Where an unreadable file of a player is moved, so that it is kept and not read again. */
+	private Filepath aside(Filepath file)
+	{
+		return dir.joinSegment(file.getFileName() + ".bad");
 	}
 
 	/** Spaces and underscores are the same in a name of the game, and case does not count. */

@@ -15,6 +15,7 @@ import java.util.TreeMap;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.Skill;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -45,7 +46,7 @@ public class TrackerTest
 	public void setUp()
 	{
 		dir = new File(folder.getRoot(), "hiscores-tracker");
-		store = new SnapshotStore(dir, new Gson(), scheduler.clock());
+		store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), new Gson(), scheduler.clock());
 	}
 
 	/** A name that the user added before the tracker was made. */

@@ -41,6 +41,7 @@ import net.runelite.client.ui.components.IconTextField;
 import net.runelite.client.ui.components.materialtabs.MaterialTab;
 import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
 import net.runelite.client.ui.laf.RuneLiteLAF;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -108,7 +109,7 @@ public class TrackerPanelTest
 	@Before
 	public void setUp()
 	{
-		store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
+		store = new SnapshotStore(Filepath.Unchecked.getRooted(folder.getRoot().toPath()), new Gson(), clock);
 	}
 
 	@Test

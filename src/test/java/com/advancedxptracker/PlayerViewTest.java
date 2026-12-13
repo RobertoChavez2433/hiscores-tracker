@@ -8,6 +8,7 @@ import net.runelite.api.Experience;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.Skill;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -30,7 +31,7 @@ public class PlayerViewTest
 	@Before
 	public void setUp()
 	{
-		store = new SnapshotStore(folder.getRoot(), new Gson(), clock);
+		store = new SnapshotStore(Filepath.Unchecked.getRooted(folder.getRoot().toPath()), new Gson(), clock);
 	}
 
 	@Test

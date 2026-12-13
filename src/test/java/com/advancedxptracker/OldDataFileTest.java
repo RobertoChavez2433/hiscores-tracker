@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import net.runelite.client.hiscore.HiscoreSkill;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -38,12 +39,14 @@ public class OldDataFileTest
 	private final Settings settings = new Settings();
 	private File oldFile;
 	private File dir;
+	private Filepath storeDir;
 
 	@Before
 	public void setUp()
 	{
 		oldFile = new File(folder.getRoot(), OldDataFile.NAME);
 		dir = new File(folder.getRoot(), "hiscores-tracker");
+		storeDir = Filepath.Unchecked.getRooted(dir.toPath());
 	}
 
 	@Test
@@ -52,7 +55,7 @@ public class OldDataFileTest
 		copyRecordedFile();
 		settings.set(Tracker.ROSTER_KEY + "iron friend", "IRONMAN");
 
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 
 		assertEquals(Map.of(
 			Tracker.ROSTER_KEY + "Test Player", "NORMAL",
@@ -78,7 +81,7 @@ public class OldDataFileTest
 	public void theLastHiscoresRowOfEachUtcDayIsKeptAndRowsFromTheGameAreSkipped() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 
 		SnapshotStore store = store();
 		assertNull(store.asOf("Test Player", LocalDate.parse("2026-11-01")));
@@ -90,7 +93,7 @@ public class OldDataFileTest
 	public void everyKeyOfTheOldVersionsThatRuneLiteKnowsIsMoved() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 
 		// 113 old keys, less two unranked entries and four that RuneLite does not list:
 		// Grid Points, Deadman Points and the two legacy Bounty Hunter entries.
@@ -106,7 +109,7 @@ public class OldDataFileTest
 	{
 		copyRecordedFile();
 		byte[] original = Files.readAllBytes(oldFile.toPath());
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 
 		File migrated = new File(folder.getRoot(), OldDataFile.NAME + ".migrated");
 		assertFalse(oldFile.exists());
@@ -114,7 +117,7 @@ public class OldDataFileTest
 
 		long written = new File(dir, "test_player.json").lastModified();
 		int writes = settings.writes;
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 		assertEquals(written, new File(dir, "test_player.json").lastModified());
 		assertEquals(writes, settings.writes);
 	}
@@ -122,7 +125,7 @@ public class OldDataFileTest
 	@Test
 	public void aUserWithNoOldFileHasNothingToMove() throws IOException
 	{
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 		assertFalse(dir.exists());
 	}
 
@@ -131,7 +134,7 @@ public class OldDataFileTest
 	{
 		Files.write(oldFile.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
 
-		OldDataFile.migrate(oldFile, dir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 		assertTrue(settings.values.isEmpty());
 		assertFalse(oldFile.exists());
 		assertTrue(new File(folder.getRoot(), OldDataFile.NAME + ".migrated").exists());
@@ -139,7 +142,7 @@ public class OldDataFileTest
 
 	private SnapshotStore store()
 	{
-		return new SnapshotStore(dir, gson, Clock.fixed(Instant.parse("2026-12-12T10:00:00Z"), ZoneOffset.UTC));
+		return new SnapshotStore(storeDir, gson, Clock.fixed(Instant.parse("2026-12-12T10:00:00Z"), ZoneOffset.UTC));
 	}
 
 	private void copyRecordedFile() throws IOException
