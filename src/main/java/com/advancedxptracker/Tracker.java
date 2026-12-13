@@ -5,14 +5,18 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -23,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.hiscore.HiscoreClient;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreResult;
+import net.runelite.client.util.Text;
 
 /**
  * Looks up the players of the roster on the hiscores, one at a time, and records each answer in
@@ -35,7 +40,9 @@ import net.runelite.client.hiscore.HiscoreResult;
  * Refresh cost no request.</p>
  *
  * <p>The roster is kept in the config keys {@code accounttype_<name>} of the old versions, each with
- * the name of a {@link HiscoreEndpoint}. A name is looked up on the hiscores of its account type.</p>
+ * the name of a {@link HiscoreEndpoint}. A name is looked up on the hiscores of its account type.
+ * The members of the group ironman join the roster as Normal, and a member who leaves the group is
+ * removed, unless the user added that name before it was a member, or it is the logged-in player.</p>
  *
  * <p>The state of the tracker is kept on the scheduler, so the public methods only hand their work
  * to it and never block. A lookup runs on the scheduler with {@link HiscoreClient#lookup}, as the
@@ -60,6 +67,9 @@ final class Tracker
 
 	/** The prefix of the config key of each tracked name. Its value is the name of a {@link HiscoreEndpoint}. */
 	static final String ROSTER_KEY = "accounttype_";
+
+	/** The config key that holds the players that the group added to the roster, as a list of player keys. */
+	static final String GROUP_KEY = "groupmembers";
 
 	/** The config keys of the plugin. In the client, these are calls to ConfigManager on the group of the plugin. */
 	interface Settings
@@ -101,6 +111,8 @@ final class Tracker
 
 	// Read and written on the scheduler only, after the constructor. A player is known by its key, SnapshotStore.fileName.
 	private final Map<String, Player> roster = new HashMap<>();
+	/** The players that the group added to the roster. */
+	private final Set<String> group = new TreeSet<>();
 	private final Deque<String> queue = new ArrayDeque<>();
 	private final Set<String> retried = new HashSet<>();
 	private final Map<String, Instant> checked = new HashMap<>();
@@ -136,6 +148,11 @@ final class Tracker
 				log.warn("Skipping the config key {}, which is not a player name with an account type", key);
 			}
 		}
+		String members = settings.get(GROUP_KEY);
+		if (members != null && !members.isEmpty())
+		{
+			group.addAll(Arrays.asList(members.split(",")));
+		}
 	}
 
 	/**
@@ -145,12 +162,58 @@ final class Tracker
 	 */
 	void start(String self, HiscoreEndpoint type)
 	{
-		String key = SnapshotStore.fileName(self);
+		String name = Text.toJagexName(self);
+		String key = SnapshotStore.fileName(name);
 		scheduler.execute(() ->
 		{
 			this.self = key;
-			put(key, self, type);
+			put(key, name, type);
 			pass(order());
+		});
+	}
+
+	/**
+	 * The members of the group ironman, when the setting is on and the game has sent them. A new
+	 * member joins the roster as Normal and is looked up. A player that the group added and that is
+	 * no longer a member is removed with its history.
+	 */
+	void group(List<String> members)
+	{
+		Map<String, String> names = new LinkedHashMap<>();
+		for (String member : members)
+		{
+			String name = Text.toJagexName(member);
+			try
+			{
+				names.put(SnapshotStore.fileName(name), name);
+			}
+			catch (IllegalArgumentException e)
+			{
+				log.warn("Skipping the group member {}, which is not a player name", member);
+			}
+		}
+
+		scheduler.execute(() ->
+		{
+			for (String key : new ArrayList<>(group))
+			{
+				if (!names.containsKey(key) && !key.equals(self))
+				{
+					forget(key);
+				}
+			}
+			List<String> joined = new ArrayList<>();
+			names.forEach((key, name) ->
+			{
+				if (!roster.containsKey(key))
+				{
+					group.add(key);
+					put(key, name, HiscoreEndpoint.NORMAL);
+					joined.add(key);
+				}
+			});
+			saveGroup();
+			pass(joined);
 		});
 	}
 
@@ -174,7 +237,11 @@ final class Tracker
 	void remove(String name)
 	{
 		String key = SnapshotStore.fileName(name);
-		scheduler.execute(() -> forget(key));
+		scheduler.execute(() ->
+		{
+			forget(key);
+			saveGroup();
+		});
 	}
 
 	/** At logout and shutdown: what is left of the pass is dropped. A lookup in progress ends first. */
@@ -222,7 +289,7 @@ final class Tracker
 		}
 	}
 
-	/** The players not checked a moment ago: the player on screen, the logged-in player, then the others. */
+	/** The players not checked a moment ago: the player on screen, the logged-in player, the group, then the others. */
 	private List<String> order()
 	{
 		Instant recent = clock.instant().minus(SKIP);
@@ -238,7 +305,11 @@ final class Tracker
 		{
 			return 0;
 		}
-		return key.equals(self) ? 1 : 2;
+		if (key.equals(self))
+		{
+			return 1;
+		}
+		return group.contains(key) ? 2 : 3;
 	}
 
 	private void next()
@@ -323,6 +394,7 @@ final class Tracker
 			settings.unset(ROSTER_KEY + player.getName());
 		}
 		checked.remove(key);
+		group.remove(key);
 		try
 		{
 			store.forget(key);
@@ -330,6 +402,21 @@ final class Tracker
 		catch (IOException e)
 		{
 			log.warn("The history of {} could not be deleted", key, e);
+		}
+	}
+
+	/** Writes the config only on a change. */
+	private void saveGroup()
+	{
+		String members = String.join(",", group);
+		String saved = settings.get(GROUP_KEY);
+		if (group.isEmpty() && saved != null)
+		{
+			settings.unset(GROUP_KEY);
+		}
+		else if (!group.isEmpty() && !members.equals(saved))
+		{
+			settings.set(GROUP_KEY, members);
 		}
 	}
 
