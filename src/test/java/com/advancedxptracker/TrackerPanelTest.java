@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
@@ -133,10 +132,10 @@ public class TrackerPanelTest
 			panel.show(view(state));
 			paint(panel);
 
-			assertColumn(state + " summary", panel, filter(between(panel, "6 – 12 Dec", "Skills"), "\\+[0-9.,kMB]+"));
-			List<JLabel> skills = between(panel, "Skills", "Bosses");
+			assertColumn(state + " summary", panel, filter(between(panel, "6 – 12 Dec", "▾ Skills"), "\\+[0-9.,kMB]+"));
+			List<JLabel> skills = between(panel, "▾ Skills", "▾ Bosses");
 			assertColumn(state + " skills", panel, filter(skills, "[#+].*"));
-			for (String[] section : new String[][]{{"Clues", "Activities"}, {"Activities", null}})
+			for (String[] section : new String[][]{{"▾ Clues", "▾ Activities"}, {"▾ Activities", null}})
 			{
 				List<JLabel> rows = between(panel, section[0], section[1]);
 				assertColumn(state + " " + section[0] + " scores", panel, filter(rows, "[0-9–][0-9.,]*[kMB]?"));
@@ -152,7 +151,7 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		paint(panel);
 
-		List<JLabel> grid = between(panel, "Bosses", "Clues");
+		List<JLabel> grid = between(panel, "▾ Bosses", "▾ Clues");
 		JLabel kills = label(grid, "212");
 		JLabel gain = label(grid, "+3");
 		assertEquals(y(panel, kills), y(panel, gain));
@@ -187,10 +186,10 @@ public class TrackerPanelTest
 
 		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "→ 95");
 		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
-		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+ 1 more", "Skills");
+		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+ 1 more", "▾ Skills");
 
 		panel.show(view(State.NO_GAIN));
-		assertSequence(texts(panel), "No XP gained", "No gains this week", "Skills");
+		assertSequence(texts(panel), "No XP gained", "No gains this week", "▾ Skills");
 	}
 
 	@Test
@@ -199,7 +198,7 @@ public class TrackerPanelTest
 		TrackerPanel panel = panel();
 		panel.show(view(State.RECORD));
 		List<String> texts = texts(panel);
-		List<String> summary = texts.subList(texts.indexOf("+4.80B XP") + 1, texts.indexOf("Skills"));
+		List<String> summary = texts.subList(texts.indexOf("+4.80B XP") + 1, texts.indexOf("▾ Skills"));
 
 		assertEquals(summary.toString(), 10, summary.stream().filter(text -> text.startsWith("+200,000,000")).count());
 		assertEquals("+ " + (HiscoreSkill.values().length - 1 - 10) + " more", summary.get(summary.size() - 1));
@@ -213,13 +212,29 @@ public class TrackerPanelTest
 		button(panel, "▾ This week").doClick();
 
 		assertTrue(config.summaryFolded());
-		assertSequence(texts(panel), "+1.28M XP", "Skills");
+		assertSequence(texts(panel), "+1.28M XP", "▾ Skills");
 
 		TrackerPanel again = panel();
 		again.show(view(State.SAMPLE));
-		assertSequence(texts(again), "+1.28M XP", "Skills");
+		assertSequence(texts(again), "+1.28M XP", "▾ Skills");
 		button(again, "▸ This week").doClick();
 		assertSequence(texts(again), "+1.28M XP", "+722,400");
+	}
+
+	@Test
+	public void eachSectionCollapsesFromItsTitle() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+
+		button(panel, "▾ Skills").doClick();
+		button(panel, "▾ Activities").doClick();
+		assertSequence(texts(panel), "▸ Skills", "Level · XP · Rank", "▾ Bosses");
+		assertSequence(texts(panel), "▸ Activities", "Score · gained");
+		assertFalse(texts(panel).contains("LMS"));
+
+		button(panel, "▸ Skills").doClick();
+		assertSequence(texts(panel), "▾ Skills", "Level · XP · Rank", "99", "Attack");
 	}
 
 	@Test
@@ -247,7 +262,7 @@ public class TrackerPanelTest
 		settle();
 		assertEquals("Today", range(panel));
 		assertTrue(texts(panel).contains("+5,000"));
-		assertTrue(hasButton(panel, "▾ Today"));
+		assertTrue(texts(panel).contains("▾ Today"));
 
 		click(panel, "Week");
 		assertEquals("6 – 12 Dec", range(panel));
@@ -255,7 +270,7 @@ public class TrackerPanelTest
 
 		click(panel, "‹");
 		assertEquals("29 Nov – 5 Dec", range(panel));
-		assertTrue(hasButton(panel, "▾ That week"));
+		assertTrue(texts(panel).contains("▾ That week"));
 		assertTrue(button(panel, "›").isEnabled());
 		assertFalse("no gain in that week", texts(panel).contains("+5,000"));
 
@@ -508,8 +523,7 @@ public class TrackerPanelTest
 		List<String> cut = new ArrayList<>();
 		for (Component component : all(panel))
 		{
-			String text = component instanceof JLabel ? ((JLabel) component).getText()
-				: component instanceof AbstractButton ? ((AbstractButton) component).getText() : null;
+			String text = text(component);
 			if (text != null && !text.isEmpty() && !(component.getParent() instanceof CellRendererPane))
 			{
 				Insets insets = ((Container) component).getInsets();
@@ -523,9 +537,14 @@ public class TrackerPanelTest
 		return cut;
 	}
 
+	/** The component and all that it holds, without what is hidden. */
 	private static List<Component> all(Component component)
 	{
 		List<Component> all = new ArrayList<>();
+		if (!component.isVisible())
+		{
+			return all;
+		}
 		all.add(component);
 		if (component instanceof Container)
 		{
@@ -542,10 +561,17 @@ public class TrackerPanelTest
 		return all(panel).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast).collect(Collectors.toList());
 	}
 
-	/** The texts of the labels, in the order of the panel. */
+	@Nullable
+	private static String text(Component component)
+	{
+		return component instanceof JLabel ? ((JLabel) component).getText()
+			: component instanceof AbstractButton ? ((AbstractButton) component).getText() : null;
+	}
+
+	/** The texts of the labels and buttons, in the order of the panel. */
 	private static List<String> texts(TrackerPanel panel)
 	{
-		return labels(panel).stream().map(JLabel::getText).filter(text -> !text.isEmpty()).collect(Collectors.toList());
+		return all(panel).stream().map(TrackerPanelTest::text).filter(text -> text != null && !text.isEmpty()).collect(Collectors.toList());
 	}
 
 	/** The cells of one number column: their digits start on one edge, and the widest ends at the right of the column. */
@@ -570,9 +596,15 @@ public class TrackerPanelTest
 	/** The labels from the title of one section to the title of the next. */
 	private static List<JLabel> between(TrackerPanel panel, String from, @Nullable String to)
 	{
-		int top = y(panel, label(labels(panel), from));
-		int bottom = to == null ? Integer.MAX_VALUE : y(panel, label(labels(panel), to));
+		int top = y(panel, reading(panel, from));
+		int bottom = to == null ? Integer.MAX_VALUE : y(panel, reading(panel, to));
 		return labels(panel).stream().filter(label -> y(panel, label) > top && y(panel, label) < bottom).collect(Collectors.toList());
+	}
+
+	private static Component reading(TrackerPanel panel, String text)
+	{
+		return all(panel).stream().filter(component -> text.equals(text(component))).findFirst()
+			.orElseThrow(() -> new AssertionError("nothing reads " + text));
 	}
 
 	private static List<JLabel> filter(List<JLabel> labels, String pattern)
@@ -612,20 +644,9 @@ public class TrackerPanelTest
 		return (JComboBox<String>) all(panel).stream().filter(JComboBox.class::isInstance).findFirst().orElseThrow();
 	}
 
-	private static Optional<AbstractButton> findButton(TrackerPanel panel, String text)
-	{
-		return all(panel).stream().filter(AbstractButton.class::isInstance).map(AbstractButton.class::cast)
-			.filter(button -> text.equals(button.getText())).findFirst();
-	}
-
-	private static boolean hasButton(TrackerPanel panel, String text)
-	{
-		return findButton(panel, text).isPresent();
-	}
-
 	private static AbstractButton button(TrackerPanel panel, String text)
 	{
-		return findButton(panel, text).orElseThrow(() -> new AssertionError("no button " + text));
+		return (AbstractButton) reading(panel, text);
 	}
 
 	private static void click(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException
