@@ -396,6 +396,103 @@ public class TrackerTest
 		assertEquals(0, settings.writes);
 	}
 
+	@Test
+	public void theGroupIsTrackedAfterALoginWithNoOtherStep()
+	{
+		tracker().start("Me\u00a0Myself", HiscoreEndpoint.IRONMAN);
+		tracker().group(Arrays.asList("Me\u00a0Myself", "B0aty", "Framed", "Zed\u00a0Member"));
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("me myself", "b0aty", "framed", "zed member"), hiscores.requests);
+		Map<String, String> expected = new LinkedHashMap<>();
+		expected.put("accounttype_Me Myself", "IRONMAN");
+		expected.put("accounttype_B0aty", "NORMAL");
+		expected.put("accounttype_Framed", "NORMAL");
+		expected.put("accounttype_Zed Member", "NORMAL");
+		expected.put(Tracker.GROUP_KEY, "b0aty,framed,zed_member");
+		assertEquals(expected, settings.values);
+	}
+
+	@Test
+	public void aMemberWhoLeftTheGroupIsRemovedWithItsHistory() throws IOException
+	{
+		tracker().group(Arrays.asList("B0aty", "Framed"));
+		scheduler.runAll();
+		assertTrue(new File(dir, "b0aty.json").exists());
+
+		tracker().group(Collections.singletonList("Framed"));
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("accounttype_Framed", Tracker.GROUP_KEY), new ArrayList<>(settings.values.keySet()));
+		assertEquals("framed", settings.values.get(Tracker.GROUP_KEY));
+		assertNull(store.latest("B0aty"));
+		assertFalse(new File(dir, "b0aty.json").exists());
+	}
+
+	@Test
+	public void aNameThatTheUserAddedStaysWhenItsPlayerLeavesTheGroup()
+	{
+		track("B0aty", HiscoreEndpoint.IRONMAN);
+
+		tracker().group(Arrays.asList("B0aty", "Framed"));
+		scheduler.runAll();
+		tracker().group(Collections.emptyList());
+		scheduler.runAll();
+
+		assertEquals(Collections.singletonMap("accounttype_B0aty", "IRONMAN"), settings.values);
+	}
+
+	@Test
+	public void theLoggedInPlayerStaysWhenItLeavesTheGroup()
+	{
+		tracker().group(Arrays.asList("B0aty", "Framed"));
+		tracker().start("B0aty", HiscoreEndpoint.IRONMAN);
+		tracker().group(Collections.singletonList("Framed"));
+		scheduler.runAll();
+
+		assertEquals("IRONMAN", settings.values.get("accounttype_B0aty"));
+	}
+
+	@Test
+	public void theGroupComesAfterTheLoggedInPlayerAndBeforeTheOthers()
+	{
+		track("Alice", HiscoreEndpoint.NORMAL);
+		track("Zed Member", HiscoreEndpoint.NORMAL);
+		settings.values.put(Tracker.GROUP_KEY, "zed_member");
+
+		tracker().start("Me Myself", HiscoreEndpoint.NORMAL);
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("me myself", "zed member", "alice"), hiscores.requests);
+	}
+
+	@Test
+	public void theSameGroupAgainCostsNoRequestAndWritesNoConfig()
+	{
+		tracker().group(Collections.singletonList("B0aty"));
+		scheduler.runAll();
+		int writes = settings.writes;
+
+		tracker().group(Collections.singletonList("b0aty"));
+		scheduler.runAll();
+
+		assertEquals(writes, settings.writes);
+		assertEquals(Collections.singletonList("b0aty"), hiscores.requests);
+	}
+
+	@Test
+	public void aGroupMemberRemovedByTheUserLeavesTheListOfTheGroup()
+	{
+		tracker().group(Arrays.asList("B0aty", "Framed"));
+		scheduler.runAll();
+
+		tracker().remove("B0aty");
+		scheduler.runAll();
+
+		assertEquals("framed", settings.values.get(Tracker.GROUP_KEY));
+		assertFalse(settings.values.containsKey("accounttype_B0aty"));
+	}
+
 	/** The config keys of the plugin, in memory. */
 	private static final class Settings implements Tracker.Settings
 	{

@@ -32,6 +32,17 @@ public interface AdvancedXpTrackerConfig extends Config
 	)
 	String developerSection = "developer";
 
+	@ConfigItem(
+		keyName = "trackGroupIronman",
+		name = "Track my group",
+		description = "Track the members of your group ironman. A member who leaves the group is removed, with their history, unless you added them yourself.",
+		position = 0
+	)
+	default boolean trackGroupIronman()
+	{
+		return false;
+	}
+
 	// ===== REFRESH SETTINGS =====
 
 	@ConfigItem(
