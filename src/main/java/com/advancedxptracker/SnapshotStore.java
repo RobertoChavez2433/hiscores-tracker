@@ -319,7 +319,7 @@ final class SnapshotStore
 	}
 
 	/** Spaces and underscores are the same in a name of the game, and case does not count. */
-	private static String fileName(String player)
+	static String fileName(String player)
 	{
 		String key = player.trim().toLowerCase(Locale.ROOT).replaceAll("[\\s\\u00a0_]+", "_");
 		if (!FILE_NAME.matcher(key).matches())
