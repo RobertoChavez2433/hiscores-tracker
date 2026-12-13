@@ -23,10 +23,13 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.Skill;
+import net.runelite.client.util.Filepath;
 
 /**
  * Moves the history of the single data file of the old versions into the {@link SnapshotStore}, once.
- * Delete this class in a release on or after 2027-06-12.
+ * The old file is read and renamed with {@code java.io}, as the old versions wrote it: it sits in the
+ * RuneLite folder, outside the folder of the plugin, and is no new file. Delete this class in a
+ * release on or after 2027-06-12.
  */
 @Slf4j
 final class OldDataFile
@@ -78,7 +81,7 @@ final class OldDataFile
 	 * case in which it was added: the old versions kept its account type under its lower-case name,
 	 * or kept none for Normal. Run it before the tracker reads the roster, off the client thread.
 	 */
-	static void migrate(File oldFile, File storeDir, Gson gson, Tracker.Settings settings) throws IOException
+	static void migrate(File oldFile, Filepath storeDir, Gson gson, Tracker.Settings settings) throws IOException
 	{
 		if (!oldFile.exists())
 		{
