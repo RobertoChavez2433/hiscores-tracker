@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import javax.swing.AbstractButton;
 import javax.swing.CellRendererPane;
 import javax.swing.ImageIcon;
@@ -93,7 +94,7 @@ public class TrackerPanelTest
 	}
 
 	@Test
-	public void theNumbersOfTheColumnStartOnOneEdgeAndTheWidestEndsAtTheRightEdge() throws Exception
+	public void theNumbersOfEachColumnStartOnOneEdgeAndTheWidestEndsAtTheRightOfTheColumn() throws Exception
 	{
 		for (State state : new State[]{State.SAMPLE, State.RECORD})
 		{
@@ -101,24 +102,59 @@ public class TrackerPanelTest
 			panel.show(view(state));
 			paint(panel);
 
-			Set<Integer> starts = new HashSet<>();
-			int end = 0;
-			int right = 0;
-			for (JLabel cell : labels(panel))
+			List<JLabel> skills = between(panel, "Skills", "Bosses");
+			assertColumn(state + " skills", panel, filter(skills, "[#+].*"));
+			for (String[] section : new String[][]{{"Clues", "Activities"}, {"Activities", null}})
 			{
-				String text = cell.getText();
-				if (text.startsWith("#") || text.startsWith("+"))
-				{
-					FontMetrics metrics = cell.getFontMetrics(cell.getFont());
-					int start = SwingUtilities.convertPoint(cell, cell.getInsets().left + metrics.stringWidth(text.substring(0, 1)), 0, panel).x;
-					starts.add(start);
-					end = Math.max(end, start + metrics.stringWidth(text.substring(1)));
-					right = SwingUtilities.convertPoint(cell, cell.getWidth(), 0, panel).x;
-				}
+				List<JLabel> rows = between(panel, section[0], section[1]);
+				assertColumn(state + " " + section[0] + " scores", panel, filter(rows, "[0-9–][0-9.,]*[kMB]?"));
+				assertColumn(state + " " + section[0] + " gains", panel, filter(rows, "\\+.*"));
 			}
-			assertEquals(state.name(), 1, starts.size());
-			assertEquals(state.name(), right, end);
 		}
+	}
+
+	@Test
+	public void aBossShowsItsKillsAndGainOnOneRowWhenBothFitAndStackedWhenNot() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		paint(panel);
+
+		JLabel kills = label(panel, "212");
+		JLabel gain = label(panel, "+3");
+		assertEquals(y(panel, kills), y(panel, gain));
+		assertTrue(x(panel, gain) > x(panel, kills));
+
+		kills = label(panel, "104k");
+		gain = label(panel, "+1,450");
+		assertTrue("the gain is under the kills", y(panel, gain) > y(panel, kills));
+		assertEquals("the digits start on one edge", x(panel, kills) + kills.getInsets().left,
+			x(panel, gain) + gain.getInsets().left + gain.getFontMetrics(gain.getFont()).stringWidth("+"));
+		assertTrue("an unranked boss shows a dash", texts(panel).contains("–"));
+	}
+
+	@Test
+	public void eachClueTierAndActivityShowsItsShortNameScoreAndGain() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		List<String> texts = texts(panel);
+
+		assertSequence(texts, "Elite clues", "57", "+2", "Master clues", "–");
+		assertSequence(texts, "LMS", "512", "PvP Arena", "–", "SW zeal", "1,150");
+		assertSequence(texts, "Colosseum Glory", "8,400", "Coll. log", "604", "+5");
+	}
+
+	@Test
+	public void aShortNumberHasAtMostFiveCharacters()
+	{
+		assertEquals("9,999", TrackerPanel.brief(9_999));
+		assertEquals("10.0k", TrackerPanel.brief(10_000));
+		assertEquals("12.3k", TrackerPanel.brief(12_345));
+		assertEquals("999k", TrackerPanel.brief(999_999));
+		assertEquals("1.23M", TrackerPanel.brief(1_234_567));
+		assertEquals("200M", TrackerPanel.brief(200_000_000));
+		assertEquals("4.80B", TrackerPanel.brief(4_800_000_000L));
 	}
 
 	@Test
@@ -201,7 +237,7 @@ public class TrackerPanelTest
 		return panel;
 	}
 
-	/** A player of total level 2,104 who gained five skills in the sample week. */
+	/** A player of total level 2,104 who gained five skills, three bosses, two clue tiers and an activity in the sample week. */
 	private static PlayerView view(State state)
 	{
 		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
@@ -210,13 +246,12 @@ public class TrackerPanelTest
 		{
 			for (HiscoreSkill skill : HiscoreSkill.values())
 			{
-				if (skill.getType() == HiscoreSkillType.SKILL)
-				{
-					entries.put(skill, skill(1_999_999, 200_000_000));
-					gains.put(skill, 200_000_000L);
-				}
+				boolean xp = skill.getType() == HiscoreSkillType.SKILL;
+				entries.put(skill, xp ? skill(1_999_999, 200_000_000) : new Skill(1_999_999, 99_999, -1));
+				gains.put(skill, xp ? 200_000_000L : 99_999L);
 			}
 			entries.put(HiscoreSkill.OVERALL, new Skill(1, 2_376, 4_800_000_000L));
+			gains.put(HiscoreSkill.OVERALL, 4_800_000_000L);
 		}
 		else
 		{
@@ -228,6 +263,10 @@ public class TrackerPanelTest
 				{
 					entries.put(skill, skill(30_000 + i * 2_311, 2_000_000 + i * 371_293L));
 				}
+				else if (i % 3 > 0)
+				{
+					entries.put(skill, new Skill(1000, i * 37, -1));
+				}
 			}
 			entries.put(HiscoreSkill.OVERALL, new Skill(45_000, 2_104, 230_000_000L));
 			entries.put(HiscoreSkill.ATTACK, skill(12_000, 13_401_234));
@@ -238,6 +277,17 @@ public class TrackerPanelTest
 			entries.put(HiscoreSkill.HERBLORE, skill(40_785, 7_320_020));
 			entries.put(HiscoreSkill.SLAYER, skill(64_542, 8_943_777));
 			entries.put(HiscoreSkill.FARMING, skill(72_461, 14_051_696));
+			entries.put(HiscoreSkill.ALCHEMICAL_HYDRA, new Skill(1000, 1_260, -1));
+			entries.put(HiscoreSkill.BARROWS_CHESTS, new Skill(1000, 212, -1));
+			entries.put(HiscoreSkill.WINTERTODT, new Skill(1000, 104_210, -1));
+			entries.put(HiscoreSkill.CLUE_SCROLL_ALL, new Skill(1000, 318, -1));
+			entries.put(HiscoreSkill.CLUE_SCROLL_ELITE, new Skill(1000, 57, -1));
+			entries.remove(HiscoreSkill.CLUE_SCROLL_MASTER);
+			entries.put(HiscoreSkill.LAST_MAN_STANDING, new Skill(1000, 512, -1));
+			entries.remove(HiscoreSkill.PVP_ARENA_RANK);
+			entries.put(HiscoreSkill.SOUL_WARS_ZEAL, new Skill(1000, 1_150, -1));
+			entries.put(HiscoreSkill.COLOSSEUM_GLORY, new Skill(1000, 8_400, -1));
+			entries.put(HiscoreSkill.COLLECTIONS_LOGGED, new Skill(1000, 604, -1));
 		}
 		if (state == State.SAMPLE)
 		{
@@ -246,6 +296,12 @@ public class TrackerPanelTest
 			gains.put(HiscoreSkill.SLAYER, 188_300L);
 			gains.put(HiscoreSkill.HERBLORE, 91_600L);
 			gains.put(HiscoreSkill.FARMING, 41_200L);
+			gains.put(HiscoreSkill.ALCHEMICAL_HYDRA, 140L);
+			gains.put(HiscoreSkill.BARROWS_CHESTS, 3L);
+			gains.put(HiscoreSkill.WINTERTODT, 1_450L);
+			gains.put(HiscoreSkill.CLUE_SCROLL_ALL, 2L);
+			gains.put(HiscoreSkill.CLUE_SCROLL_ELITE, 2L);
+			gains.put(HiscoreSkill.COLLECTIONS_LOGGED, 5L);
 		}
 		return new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 0, TODAY.minusDays(6), TODAY, new Snapshot(entries), gains, true);
 	}
@@ -326,6 +382,54 @@ public class TrackerPanelTest
 	private static List<String> texts(TrackerPanel panel)
 	{
 		return labels(panel).stream().map(JLabel::getText).filter(text -> !text.isEmpty()).collect(Collectors.toList());
+	}
+
+	/** The cells of one number column: their digits start on one edge, and the widest ends at the right of the column. */
+	private static void assertColumn(String column, TrackerPanel panel, List<JLabel> cells)
+	{
+		assertFalse(column, cells.isEmpty());
+		Set<Integer> starts = new HashSet<>();
+		int end = 0;
+		for (JLabel cell : cells)
+		{
+			String text = cell.getText();
+			String sign = text.startsWith("#") || text.startsWith("+") ? text.substring(0, 1) : "";
+			FontMetrics metrics = cell.getFontMetrics(cell.getFont());
+			int start = x(panel, cell) + cell.getInsets().left + metrics.stringWidth(sign);
+			starts.add(start);
+			end = Math.max(end, start + metrics.stringWidth(text.substring(sign.length())));
+		}
+		assertEquals(column, 1, starts.size());
+		assertEquals(column, x(panel, cells.get(0)) + cells.get(0).getWidth(), end);
+	}
+
+	/** The labels from the title of one section to the title of the next. */
+	private static List<JLabel> between(TrackerPanel panel, String from, @Nullable String to)
+	{
+		int top = y(panel, label(panel, from));
+		int bottom = to == null ? Integer.MAX_VALUE : y(panel, label(panel, to));
+		return labels(panel).stream().filter(label -> y(panel, label) > top && y(panel, label) < bottom).collect(Collectors.toList());
+	}
+
+	private static List<JLabel> filter(List<JLabel> labels, String pattern)
+	{
+		return labels.stream().filter(label -> label.getText().matches(pattern)).collect(Collectors.toList());
+	}
+
+	private static JLabel label(TrackerPanel panel, String text)
+	{
+		return labels(panel).stream().filter(label -> text.equals(label.getText())).findFirst()
+			.orElseThrow(() -> new AssertionError("no label " + text));
+	}
+
+	private static int x(TrackerPanel panel, Component component)
+	{
+		return SwingUtilities.convertPoint(component, 0, 0, panel).x;
+	}
+
+	private static int y(TrackerPanel panel, Component component)
+	{
+		return SwingUtilities.convertPoint(component, 0, 0, panel).y;
 	}
 
 	private static void assertSequence(List<String> texts, String... sequence)
