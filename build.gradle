@@ -38,6 +38,8 @@ tasks.withType(JavaCompile) {
 // The usual test run needs no network. LiveHiscoresCheck runs only in liveCheck.
 test {
 	exclude '**/LiveHiscoresCheck*'
+	// The panel test paints with no screen, as it would on CI.
+	systemProperty 'java.awt.headless', 'true'
 }
 
 tasks.register('liveCheck', Test) {
