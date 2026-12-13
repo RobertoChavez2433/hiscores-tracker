@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -56,6 +57,22 @@ public class TrackerPanelTest
 	public TemporaryFolder folder = new TemporaryFolder();
 
 	private final MovableClock clock = new MovableClock("2026-12-12T10:00:00Z");
+	private final AdvancedXpTrackerConfig config = new AdvancedXpTrackerConfig()
+	{
+		private boolean folded;
+
+		@Override
+		public boolean summaryFolded()
+		{
+			return folded;
+		}
+
+		@Override
+		public void summaryFolded(boolean folded)
+		{
+			this.folded = folded;
+		}
+	};
 
 	private enum State
 	{
@@ -102,6 +119,7 @@ public class TrackerPanelTest
 			panel.show(view(state));
 			paint(panel);
 
+			assertColumn(state + " summary", panel, filter(between(panel, "6 – 12 Dec", "Skills"), "\\+[0-9.,kMB]+"));
 			List<JLabel> skills = between(panel, "Skills", "Bosses");
 			assertColumn(state + " skills", panel, filter(skills, "[#+].*"));
 			for (String[] section : new String[][]{{"Clues", "Activities"}, {"Activities", null}})
@@ -120,13 +138,14 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		paint(panel);
 
-		JLabel kills = label(panel, "212");
-		JLabel gain = label(panel, "+3");
+		List<JLabel> grid = between(panel, "Bosses", "Clues");
+		JLabel kills = label(grid, "212");
+		JLabel gain = label(grid, "+3");
 		assertEquals(y(panel, kills), y(panel, gain));
 		assertTrue(x(panel, gain) > x(panel, kills));
 
-		kills = label(panel, "104k");
-		gain = label(panel, "+1,450");
+		kills = label(grid, "104k");
+		gain = label(grid, "+1,450");
 		assertTrue("the gain is under the kills", y(panel, gain) > y(panel, kills));
 		assertEquals("the digits start on one edge", x(panel, kills) + kills.getInsets().left,
 			x(panel, gain) + gain.getInsets().left + gain.getFontMetrics(gain.getFont()).stringWidth("+"));
@@ -143,6 +162,50 @@ public class TrackerPanelTest
 		assertSequence(texts, "Elite clues", "57", "+2", "Master clues", "–");
 		assertSequence(texts, "LMS", "512", "PvP Arena", "–", "SW zeal", "1,150");
 		assertSequence(texts, "Colosseum Glory", "8,400", "Coll. log", "604", "+5");
+	}
+
+	@Test
+	public void theSummaryListsWhatChangedInThePeriodFirst() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		List<String> texts = texts(panel);
+
+		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "→ 95");
+		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
+		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+ 1 more", "Skills");
+
+		panel.show(view(State.NO_GAIN));
+		assertSequence(texts(panel), "No XP gained", "No gains this week", "Skills");
+	}
+
+	@Test
+	public void theSummaryShowsTenRowsAndCountsTheRest() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.RECORD));
+		List<String> texts = texts(panel);
+		List<String> summary = texts.subList(texts.indexOf("+4.80B XP") + 1, texts.indexOf("Skills"));
+
+		assertEquals(summary.toString(), 10, summary.stream().filter(text -> text.startsWith("+200,000,000")).count());
+		assertEquals("+ " + (HiscoreSkill.values().length - 1 - 10) + " more", summary.get(summary.size() - 1));
+	}
+
+	@Test
+	public void theSummaryFoldsAndStaysFolded() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		button(panel, "▾ This week").doClick();
+
+		assertTrue(config.summaryFolded());
+		assertSequence(texts(panel), "+1.28M XP", "Skills");
+
+		TrackerPanel again = panel();
+		again.show(view(State.SAMPLE));
+		assertSequence(texts(again), "+1.28M XP", "Skills");
+		button(again, "▸ This week").doClick();
+		assertSequence(texts(again), "+1.28M XP", "+722,400");
 	}
 
 	@Test
@@ -165,12 +228,13 @@ public class TrackerPanelTest
 		store.record("Tin Whistle", snapshot(10_000));
 		clock.set("2026-12-12T10:00:00Z");
 		store.record("Tin Whistle", snapshot(15_000));
-		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES);
+		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES, config);
 
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
 		assertEquals("Today", range(panel));
 		assertTrue(texts(panel).contains("+5,000"));
+		assertTrue(hasButton(panel, "▾ Today"));
 
 		click(panel, "Week");
 		assertEquals("6 – 12 Dec", range(panel));
@@ -178,6 +242,7 @@ public class TrackerPanelTest
 
 		click(panel, "‹");
 		assertEquals("29 Nov – 5 Dec", range(panel));
+		assertTrue(hasButton(panel, "▾ That week"));
 		assertTrue(button(panel, "›").isEnabled());
 		assertFalse("no gain in that week", texts(panel).contains("+5,000"));
 
@@ -194,7 +259,7 @@ public class TrackerPanelTest
 		clock.set("2026-11-01T12:00:00Z");
 		store.record("Tin Whistle", snapshot(10_000));
 		clock.set("2026-12-12T10:00:00Z");
-		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES);
+		TrackerPanel panel = new TrackerPanel(store, Runnable::run, clock, GREY_SQUARES, config);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
 		click(panel, "Week");
@@ -214,7 +279,7 @@ public class TrackerPanelTest
 	public void aViewThatTheUserMovedAwayFromIsNotShown() throws Exception
 	{
 		List<Runnable> held = new ArrayList<>();
-		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), held::add, clock, GREY_SQUARES);
+		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), held::add, clock, GREY_SQUARES, config);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		held.clear();
 		button(panel, "Week").doClick();
@@ -231,7 +296,7 @@ public class TrackerPanelTest
 	/** A panel with the player of the canvas in its picker, and no history. */
 	private TrackerPanel panel() throws InterruptedException, InvocationTargetException
 	{
-		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), Runnable::run, clock, GREY_SQUARES);
+		TrackerPanel panel = new TrackerPanel(new SnapshotStore(folder.getRoot(), new Gson(), clock), Runnable::run, clock, GREY_SQUARES, config);
 		panel.players(Collections.singletonMap("Tin Whistle", HiscoreEndpoint.IRONMAN));
 		settle();
 		return panel;
@@ -291,6 +356,7 @@ public class TrackerPanelTest
 		}
 		if (state == State.SAMPLE)
 		{
+			gains.put(HiscoreSkill.OVERALL, 1_284_300L);
 			gains.put(HiscoreSkill.RANGED, 722_400L);
 			gains.put(HiscoreSkill.HITPOINTS, 240_800L);
 			gains.put(HiscoreSkill.SLAYER, 188_300L);
@@ -303,7 +369,23 @@ public class TrackerPanelTest
 			gains.put(HiscoreSkill.CLUE_SCROLL_ELITE, 2L);
 			gains.put(HiscoreSkill.COLLECTIONS_LOGGED, 5L);
 		}
-		return new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 0, TODAY.minusDays(6), TODAY, new Snapshot(entries), gains, true);
+		Snapshot latest = new Snapshot(entries);
+		return new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 0, TODAY.minusDays(6), TODAY,
+			latest, start(latest, gains), latest, gains);
+	}
+
+	/** The numbers at the start of the week: the newest less the gains. */
+	private static Snapshot start(Snapshot latest, Map<HiscoreSkill, Long> gains)
+	{
+		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
+		latest.entries().forEach((skill, entry) ->
+		{
+			long gain = gains.getOrDefault(skill, 0L);
+			entries.put(skill, skill.getType() == HiscoreSkillType.SKILL
+				? skill(-1, entry.getExperience() - gain)
+				: new Skill(-1, (int) (entry.getLevel() - gain), -1));
+		});
+		return new Snapshot(entries);
 	}
 
 	private static Skill skill(int rank, long xp)
@@ -406,8 +488,8 @@ public class TrackerPanelTest
 	/** The labels from the title of one section to the title of the next. */
 	private static List<JLabel> between(TrackerPanel panel, String from, @Nullable String to)
 	{
-		int top = y(panel, label(panel, from));
-		int bottom = to == null ? Integer.MAX_VALUE : y(panel, label(panel, to));
+		int top = y(panel, label(labels(panel), from));
+		int bottom = to == null ? Integer.MAX_VALUE : y(panel, label(labels(panel), to));
 		return labels(panel).stream().filter(label -> y(panel, label) > top && y(panel, label) < bottom).collect(Collectors.toList());
 	}
 
@@ -416,9 +498,9 @@ public class TrackerPanelTest
 		return labels.stream().filter(label -> label.getText().matches(pattern)).collect(Collectors.toList());
 	}
 
-	private static JLabel label(TrackerPanel panel, String text)
+	private static JLabel label(List<JLabel> labels, String text)
 	{
-		return labels(panel).stream().filter(label -> text.equals(label.getText())).findFirst()
+		return labels.stream().filter(label -> text.equals(label.getText())).findFirst()
 			.orElseThrow(() -> new AssertionError("no label " + text));
 	}
 
@@ -448,10 +530,20 @@ public class TrackerPanelTest
 		return (JComboBox<String>) all(panel).stream().filter(JComboBox.class::isInstance).findFirst().orElseThrow();
 	}
 
-	private static AbstractButton button(TrackerPanel panel, String text)
+	private static Optional<AbstractButton> findButton(TrackerPanel panel, String text)
 	{
 		return all(panel).stream().filter(AbstractButton.class::isInstance).map(AbstractButton.class::cast)
-			.filter(button -> text.equals(button.getText())).findFirst().orElseThrow(() -> new AssertionError("no button " + text));
+			.filter(button -> text.equals(button.getText())).findFirst();
+	}
+
+	private static boolean hasButton(TrackerPanel panel, String text)
+	{
+		return findButton(panel, text).isPresent();
+	}
+
+	private static AbstractButton button(TrackerPanel panel, String text)
+	{
+		return findButton(panel, text).orElseThrow(() -> new AssertionError("no button " + text));
 	}
 
 	private static void click(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException

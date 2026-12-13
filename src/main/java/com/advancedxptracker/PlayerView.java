@@ -4,7 +4,11 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.time.Period;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import lombok.Value;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
@@ -55,10 +59,49 @@ class PlayerView
 	LocalDate last;
 	/** The newest numbers, with the newest ranks. Empty when the player has never been looked up. */
 	Snapshot latest;
+	/** The numbers at the start of the first day, with no ranks. Null when no row is older than the period. */
+	@Nullable
+	Snapshot start;
+	/** The numbers at the end of the last day. The newest numbers for the period that ends today. */
+	Snapshot end;
 	/** The gain of each entry in the period. Only entries that changed are in it. */
 	Map<HiscoreSkill, Long> gains;
+
 	/** Whether a row is older than the period, so that an earlier period can show a gain. */
-	boolean earlier;
+	boolean isEarlier()
+	{
+		return start != null;
+	}
+
+	/**
+	 * The entries that changed in the period, the overall entry left out: the skills, the bosses,
+	 * the clues, then the other activities, each from the largest gain down.
+	 */
+	List<HiscoreSkill> changed()
+	{
+		return gains.keySet().stream()
+			.filter(skill -> skill != HiscoreSkill.OVERALL)
+			.sorted(Comparator.comparingInt(PlayerView::group).thenComparing(skill -> -gains.get(skill)))
+			.collect(Collectors.toList());
+	}
+
+	static boolean isClue(HiscoreSkill skill)
+	{
+		return skill.name().startsWith("CLUE_SCROLL_");
+	}
+
+	private static int group(HiscoreSkill skill)
+	{
+		switch (skill.getType())
+		{
+			case SKILL:
+				return 0;
+			case BOSS:
+				return 1;
+			default:
+				return isClue(skill) ? 2 : 3;
+		}
+	}
 
 	static PlayerView of(SnapshotStore store, String name, HiscoreEndpoint type, Span period, int back, LocalDate today) throws IOException
 	{
@@ -67,7 +110,8 @@ class PlayerView
 		Snapshot latest = store.latest(name);
 		Snapshot start = store.asOf(name, first);
 		Snapshot end = back == 0 ? latest : store.asOf(name, last.plusDays(1));
-		Map<HiscoreSkill, Long> gains = start == null || end == null ? Collections.emptyMap() : end.minus(start);
-		return new PlayerView(name, type, period, back, first, last, latest == null ? Snapshot.EMPTY : latest, gains, start != null);
+		end = end == null ? Snapshot.EMPTY : end;
+		return new PlayerView(name, type, period, back, first, last, latest == null ? Snapshot.EMPTY : latest, start, end,
+			start == null ? Collections.emptyMap() : end.minus(start));
 	}
 }

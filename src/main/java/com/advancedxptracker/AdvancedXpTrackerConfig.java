@@ -111,6 +111,25 @@ public interface AdvancedXpTrackerConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "summaryFolded",
+		name = "",
+		description = "",
+		hidden = true
+	)
+	default boolean summaryFolded()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "summaryFolded",
+		name = "",
+		description = "",
+		hidden = true
+	)
+	void summaryFolded(boolean folded);
+
+	@ConfigItem(
 		keyName = "verboseDebugLogging",
 		name = "Verbose debug logging",
 		description = "When enabled, log extra detail at DEBUG: every game state change, login sync guard, and snapshot source. Use with Run Task 'Run RuneLite with plugin' (--debug) and filter terminal for 'Hiscores' or 'advancedxptracker'.",

@@ -45,8 +45,8 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.PluginPanel;
 
 /**
- * The side panel: the player picker, the period, then the skills, bosses, clues and activities of
- * the player in that period.
+ * The side panel: the player picker, the period, a summary of what changed in it that folds, then
+ * the skills, bosses, clues and activities of the player.
  *
  * <p>The panel holds no data of its own. It builds a {@link PlayerView} off the client thread for
  * the player and the period on screen, and paints it. The rows are made once and only their text
@@ -68,6 +68,8 @@ class TrackerPanel extends PluginPanel
 
 	private static final Color GAIN = ColorScheme.GRAND_EXCHANGE_PRICE;
 	private static final int ICON = 16;
+	/** The most rows of the summary. The rest are counted on one more row. */
+	private static final int SUMMARY_ROWS = 10;
 	/** The room beside the icon of a boss, at the width that RuneLite promises a panel. */
 	private static final int BOSS_ROOM = (PANEL_WIDTH - 2 * 4 - 2 * 2) / 3 - 2 * 4 - ICON - 4;
 	/** Names that are too long for a row. Clue names are made from the tier. */
@@ -89,6 +91,7 @@ class TrackerPanel extends PluginPanel
 	private final Executor executor;
 	private final Clock clock;
 	private final Icons icons;
+	private final AdvancedXpTrackerConfig config;
 
 	private final JComboBox<String> picker = new JComboBox<>();
 	private final JLabel subtitle = small(ColorScheme.LIGHT_GRAY_COLOR);
@@ -96,6 +99,9 @@ class TrackerPanel extends PluginPanel
 	private final JButton previous = new JButton("‹");
 	private final JButton next = new JButton("›");
 	private final JLabel range = new JLabel("", SwingConstants.CENTER);
+	private final JButton fold = new JButton();
+	private final JLabel total = small(GAIN);
+	private final JPanel summary = rows();
 	private final Map<HiscoreSkill, SkillRow> skills = new EnumMap<>(HiscoreSkill.class);
 	private final Map<HiscoreSkill, BossCell> bosses = new EnumMap<>(HiscoreSkill.class);
 	private final Map<HiscoreSkill, ScoreRow> clues = new EnumMap<>(HiscoreSkill.class);
@@ -105,16 +111,19 @@ class TrackerPanel extends PluginPanel
 	private Map<String, HiscoreEndpoint> roster = Collections.emptyMap();
 	private PlayerView.Span period = PlayerView.Span.DAY;
 	private int back;
+	@Nullable
+	private PlayerView shown;
 	/** The picker is being refilled, so its changes of selection are not the user's. */
 	private boolean filling;
 
-	TrackerPanel(SnapshotStore store, Executor executor, Clock clock, Icons icons)
+	TrackerPanel(SnapshotStore store, Executor executor, Clock clock, Icons icons, AdvancedXpTrackerConfig config)
 	{
 		super(false);
 		this.store = store;
 		this.executor = executor;
 		this.clock = clock;
 		this.icons = icons;
+		this.config = config;
 
 		setLayout(new BorderLayout());
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
@@ -148,10 +157,34 @@ class TrackerPanel extends PluginPanel
 			}
 			else if (skill.getType() == HiscoreSkillType.ACTIVITY)
 			{
-				boolean clue = skill.name().startsWith("CLUE_SCROLL_");
+				boolean clue = PlayerView.isClue(skill);
 				(clue ? clueRows : activityRows).add(put(clue ? clues : activities, skill, new ScoreRow(skill)));
 			}
 		}
+		fold.setHorizontalAlignment(SwingConstants.LEFT);
+		fold.setFont(FontManager.getRunescapeBoldFont());
+		fold.setForeground(Color.WHITE);
+		fold.setContentAreaFilled(false);
+		fold.setBorderPainted(false);
+		fold.setFocusable(false);
+		fold.setBorder(new EmptyBorder(0, 0, 0, 0));
+		fold.addActionListener(e ->
+		{
+			config.summaryFolded(!config.summaryFolded());
+			if (shown != null)
+			{
+				summarize(shown);
+				revalidate();
+				repaint();
+			}
+		});
+		JPanel foldRow = new JPanel(new BorderLayout(6, 0));
+		foldRow.setOpaque(false);
+		foldRow.setBorder(new EmptyBorder(10, 4, 4, 4));
+		foldRow.add(fold, BorderLayout.CENTER);
+		foldRow.add(total, BorderLayout.EAST);
+		body.add(foldRow);
+		body.add(summary);
 		body.add(section("Skills", "Level · XP · Rank"));
 		body.add(skillRows);
 		body.add(section("Bosses", "Kills · gained"));
@@ -227,6 +260,7 @@ class TrackerPanel extends PluginPanel
 
 	void show(PlayerView view)
 	{
+		shown = view;
 		Skill overall = view.getLatest().get(HiscoreSkill.OVERALL);
 		subtitle.setText(view.getType().getName() + (overall == null ? "" : " · total " + full(overall.getLevel())));
 		periods.forEach((period, button) ->
@@ -238,6 +272,7 @@ class TrackerPanel extends PluginPanel
 		range.setText(range(view));
 		previous.setEnabled(view.isEarlier());
 		next.setEnabled(view.getBack() > 0);
+		summarize(view);
 
 		List<JLabel> column = new ArrayList<>();
 		skills.forEach((skill, row) ->
@@ -263,6 +298,92 @@ class TrackerPanel extends PluginPanel
 		}
 		revalidate();
 		repaint();
+	}
+
+	/** The title, the total XP gain and the rows of what changed in the period, unless the summary is folded. */
+	private void summarize(PlayerView view)
+	{
+		String period = view.getPeriod().name().toLowerCase(Locale.ROOT);
+		String title = view.getBack() > 0 ? "That " + period : view.getPeriod() == PlayerView.Span.DAY ? "Today" : "This " + period;
+		boolean folded = config.summaryFolded();
+		fold.setText((folded ? "▸ " : "▾ ") + title);
+		String xp = plus(view.getGains().get(HiscoreSkill.OVERALL), TrackerPanel::brief);
+		total.setText(xp.isEmpty() ? "No XP gained" : xp + " XP");
+		total.setForeground(xp.isEmpty() ? ColorScheme.LIGHT_GRAY_COLOR : GAIN);
+
+		summary.removeAll();
+		if (folded)
+		{
+			return;
+		}
+		List<HiscoreSkill> changed = view.changed();
+		if (changed.isEmpty())
+		{
+			JLabel none = small(ColorScheme.LIGHT_GRAY_COLOR);
+			none.setText("No gains " + title.toLowerCase(Locale.ROOT));
+			summary.add(row(none));
+			return;
+		}
+		List<JLabel> gains = new ArrayList<>();
+		for (HiscoreSkill skill : changed.subList(0, Math.min(SUMMARY_ROWS, changed.size())))
+		{
+			JLabel gain = small(GAIN);
+			gains.add(gain);
+			summary.add(change(view, skill, gain));
+		}
+		column(gains);
+		if (changed.size() > SUMMARY_ROWS)
+		{
+			JLabel more = small(ColorScheme.LIGHT_GRAY_COLOR);
+			more.setText("+ " + (changed.size() - SUMMARY_ROWS) + " more");
+			summary.add(row(more));
+		}
+	}
+
+	/**
+	 * A row of the summary. A skill shows its exact XP gain and its level, with the new level when a
+	 * level was gained. A boss shows the kills gained and the new total, and a clue tier or an
+	 * activity the score gained, the new total and its name.
+	 */
+	private JPanel change(PlayerView view, HiscoreSkill skill, JLabel gain)
+	{
+		long value = view.getGains().get(skill);
+		Skill end = view.getEnd().get(skill);
+		JLabel detail = small(ColorScheme.LIGHT_GRAY_COLOR);
+		JLabel levelUp = small(GAIN);
+		if (skill.getType() == HiscoreSkillType.SKILL)
+		{
+			gain.setText("+" + full(value));
+			Skill start = view.getStart() == null ? null : view.getStart().get(skill);
+			int from = start == null ? end.getLevel() : start.getLevel();
+			detail.setText("XP · lvl " + from);
+			levelUp.setText(end.getLevel() > from ? "→ " + end.getLevel() : "");
+		}
+		else
+		{
+			gain.setText("+" + brief(value));
+			detail.setText(brief(end.getLevel()) + " " + (skill.getType() == HiscoreSkillType.BOSS ? "kills" : name(skill)));
+		}
+
+		JPanel row = row(icon(skill));
+		row.setToolTipText(skill.getName());
+		JPanel text = line();
+		text.add(detail, BorderLayout.WEST);
+		text.add(levelUp, BorderLayout.CENTER);
+		JPanel numbers = line();
+		numbers.add(gain, BorderLayout.WEST);
+		numbers.add(text, BorderLayout.CENTER);
+		row.add(numbers, BorderLayout.CENTER);
+		return row;
+	}
+
+	private static JPanel row(JLabel first)
+	{
+		JPanel row = new JPanel(new BorderLayout(6, 0));
+		row.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		row.setBorder(new EmptyBorder(4, 8, 4, 8));
+		row.add(first, BorderLayout.WEST);
+		return row;
 	}
 
 	private static String range(PlayerView view)
@@ -498,7 +619,7 @@ class TrackerPanel extends PluginPanel
 
 	private static String name(HiscoreSkill activity)
 	{
-		if (activity.name().startsWith("CLUE_SCROLL_"))
+		if (PlayerView.isClue(activity))
 		{
 			String tier = activity.name().substring("CLUE_SCROLL_".length());
 			return tier.charAt(0) + tier.substring(1).toLowerCase(Locale.ROOT) + " clues";
