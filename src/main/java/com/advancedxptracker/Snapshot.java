@@ -40,8 +40,13 @@ final class Snapshot
 	/** The XP of a skill, or the score of a boss or an activity, which RuneLite keeps in the level. */
 	static long value(HiscoreSkill skill, Skill entry)
 	{
+		return isXp(skill) ? entry.getExperience() : entry.getLevel();
+	}
+
+	private static boolean isXp(HiscoreSkill skill)
+	{
 		HiscoreSkillType type = skill.getType();
-		return type == HiscoreSkillType.SKILL || type == HiscoreSkillType.OVERALL ? entry.getExperience() : entry.getLevel();
+		return type == HiscoreSkillType.SKILL || type == HiscoreSkillType.OVERALL;
 	}
 
 	@Nullable
@@ -85,6 +90,31 @@ final class Snapshot
 		EnumMap<HiscoreSkill, Skill> ranked = new EnumMap<>(HiscoreSkill.class);
 		entries.forEach((skill, entry) -> ranked.put(skill, new Skill(ranks.getOrDefault(skill, -1), entry.getLevel(), entry.getExperience())));
 		return new Snapshot(ranked);
+	}
+
+	/**
+	 * The gain of each entry since the base, in XP or score. Only entries that changed are in it.
+	 * A boss, a clue or an activity that the base did not rank counts from zero, because the
+	 * hiscores rank it from a few kills. A skill that the base did not rank is left out, because
+	 * its XP then was unknown and could be large.
+	 */
+	Map<HiscoreSkill, Long> minus(Snapshot base)
+	{
+		EnumMap<HiscoreSkill, Long> gains = new EnumMap<>(HiscoreSkill.class);
+		entries.forEach((skill, entry) ->
+		{
+			Skill old = base.entries.get(skill);
+			if (old == null && isXp(skill))
+			{
+				return;
+			}
+			long gain = value(skill, entry) - (old == null ? 0 : value(skill, old));
+			if (gain != 0)
+			{
+				gains.put(skill, gain);
+			}
+		});
+		return Collections.unmodifiableMap(gains);
 	}
 
 	boolean isEmpty()

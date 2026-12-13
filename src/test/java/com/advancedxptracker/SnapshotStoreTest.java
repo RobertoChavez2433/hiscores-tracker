@@ -8,8 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
@@ -243,6 +245,63 @@ public class SnapshotStoreTest
 		assertEquals(1, read.entries().size());
 	}
 
+	@Test
+	public void aGainOfOnlyKillsOrCluesShowsInThePeriod() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-13T10:00:00Z");
+		Map<HiscoreSkill, Skill> next = new EnumMap<>(snapshot(990, 50_000L, 14).entries());
+		next.put(HiscoreSkill.CLUE_SCROLL_HARD, new Skill(40_000, 3, -1));
+		store.record(PLAYER, new Snapshot(next));
+
+		SnapshotStore restarted = store();
+		Map<HiscoreSkill, Long> gains = restarted.latest(PLAYER).minus(restarted.asOf(PLAYER, LocalDate.parse("2026-12-13")));
+		Map<HiscoreSkill, Long> expected = new EnumMap<>(HiscoreSkill.class);
+		expected.put(HiscoreSkill.BRUTUS, 2L);
+		expected.put(HiscoreSkill.CLUE_SCROLL_HARD, 3L);
+		assertEquals(expected, gains);
+	}
+
+	@Test
+	public void aRowFromLaterInTheDayIsNeverTheBaseline() throws IOException
+	{
+		SnapshotStore store = store();
+		clock.set("2026-12-10T22:00:00Z");
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-12T00:30:00Z");
+		store.record(PLAYER, snapshot(1000, 51_000L, 12));
+		clock.set("2026-12-12T20:00:00Z");
+		store.record(PLAYER, snapshot(1000, 53_000L, 12));
+
+		assertEquals(unranked(50_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-12")));
+		assertEquals(unranked(50_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-11")));
+		assertEquals(3_000L, (long) store.latest(PLAYER).minus(store.asOf(PLAYER, LocalDate.parse("2026-12-12"))).get(HiscoreSkill.ATTACK));
+		assertEquals(unranked(53_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-13")));
+	}
+
+	@Test
+	public void thereIsNoBaselineBeforeTheFirstRow() throws IOException
+	{
+		SnapshotStore store = store();
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		assertNull(store.asOf(PLAYER, LocalDate.parse("2026-12-12")));
+		assertNull(store.asOf("someone_else", LocalDate.parse("2026-12-13")));
+	}
+
+	@Test
+	public void anEntryTheBaseDidNotRankCountsFromZeroUnlessItIsASkill()
+	{
+		Map<HiscoreSkill, Skill> base = new EnumMap<>(HiscoreSkill.class);
+		base.put(HiscoreSkill.ATTACK, new Skill(1000, 42, 50_000L));
+		Map<HiscoreSkill, Skill> now = new EnumMap<>(base);
+		now.put(HiscoreSkill.ZULRAH, new Skill(90_000, 7, -1));
+		now.put(HiscoreSkill.SAILING, new Skill(1_900_000, 45, 61_512L));
+
+		Map<HiscoreSkill, Long> gains = new Snapshot(now).minus(new Snapshot(base));
+		assertEquals(Collections.singletonMap(HiscoreSkill.ZULRAH, 7L), gains);
+	}
+
 	private SnapshotStore store()
 	{
 		return new SnapshotStore(dir, gson, clock);
@@ -259,6 +318,12 @@ public class SnapshotStoreTest
 	{
 		return gson.fromJson(new String(Files.readAllBytes(onlyFile().toPath()), StandardCharsets.UTF_8), JsonObject.class)
 			.getAsJsonObject("days");
+	}
+
+	/** A baseline, which holds no ranks, because only the newest rank is kept. */
+	private static Snapshot unranked(long attackXp, long brutusKills)
+	{
+		return snapshot(1, attackXp, brutusKills).withRanks(Collections.emptyMap());
 	}
 
 	/** A lookup answer as RuneLite gives it: a skill, a boss with its kills in the level, and unranked entries. */
