@@ -1,14 +1,19 @@
 package com.advancedxptracker;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -23,7 +28,10 @@ import net.runelite.client.hiscore.HiscoreResult;
  * the store.
  *
  * <p>A pass runs at login and when the user clicks Refresh. It has one request in flight, and the
- * next request starts a fixed gap after the answer. A player asked for during a pass joins its end.</p>
+ * next request starts a gap after the answer. A player asked for during a pass joins its end. A
+ * failed lookup doubles the gap up to a limit, and its player goes to the back of the pass for one
+ * more try. A player checked a moment ago is skipped, so a world hop, a new login or fast clicks on
+ * Refresh cost no request.</p>
  *
  * <p>The state of the tracker is kept on the scheduler, so the public methods only hand their work
  * to it and never block. A lookup runs on the scheduler with {@link HiscoreClient#lookup}, as the
@@ -33,8 +41,18 @@ import net.runelite.client.hiscore.HiscoreResult;
 @Slf4j
 final class Tracker
 {
-	/** The wait between an answer and the next request. */
+	/**
+	 * The wait between an answer and the next request. Measured on 2026-12-12: an answer takes about
+	 * one second, and a gap of one second or of three seconds both gave a fast 502 for about one
+	 * lookup in ten, scattered and never a 429. The 502s are a flaky gateway, not a limit.
+	 */
 	static final Duration GAP = Duration.ofSeconds(1);
+
+	/** The longest gap. A lookup that fails at this gap stops the pass: the hiscores are down. */
+	static final Duration LIMIT = Duration.ofSeconds(30);
+
+	/** A player checked within this time is skipped. The hiscores change only when a player logs out. */
+	static final Duration SKIP = Duration.ofMinutes(5);
 
 	interface Listener
 	{
@@ -56,27 +74,34 @@ final class Tracker
 	private final HiscoreClient hiscores;
 	private final SnapshotStore store;
 	private final ScheduledExecutorService scheduler;
+	private final Clock clock;
 	private final Listener listener;
 
 	// Read and written on the scheduler only, after the constructor. A player is known by its key, SnapshotStore.fileName.
 	private final Map<String, Player> roster = new HashMap<>();
 	private final Deque<String> queue = new ArrayDeque<>();
+	private final Set<String> retried = new HashSet<>();
+	private final Map<String, Instant> checked = new HashMap<>();
 	@Nullable
 	private String self;
 	@Nullable
 	private String viewing;
 	private int done;
 	private int total;
+	private long gapMillis = GAP.toMillis();
+	@Nullable
+	private ScheduledFuture<?> pending;
 
 	/**
 	 * @param roster each tracked name, as the user wrote it, with the hiscores of its account type
 	 */
-	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Listener listener,
-		Map<String, HiscoreEndpoint> roster)
+	Tracker(HiscoreClient hiscores, SnapshotStore store, ScheduledExecutorService scheduler, Clock clock,
+		Listener listener, Map<String, HiscoreEndpoint> roster)
 	{
 		this.hiscores = hiscores;
 		this.store = store;
 		this.scheduler = scheduler;
+		this.clock = clock;
 		this.listener = listener;
 		roster.forEach((name, type) -> this.roster.put(SnapshotStore.fileName(name), new Player(name, type)));
 	}
@@ -97,7 +122,13 @@ final class Tracker
 		});
 	}
 
-	/** Checks every player of the roster. */
+	/** At logout and shutdown: what is left of the pass is dropped. A lookup in progress ends first. */
+	void stop()
+	{
+		scheduler.execute(this::end);
+	}
+
+	/** Checks every player of the roster that was not checked a moment ago. */
 	void refreshAll()
 	{
 		scheduler.execute(() -> pass(order()));
@@ -116,6 +147,8 @@ final class Tracker
 		boolean idle = done == total;
 		if (idle)
 		{
+			retried.clear();
+			gapMillis = GAP.toMillis();
 			done = 0;
 			total = 0;
 		}
@@ -134,10 +167,12 @@ final class Tracker
 		}
 	}
 
-	/** The player on screen, the logged-in player, then the others. */
+	/** The players not checked a moment ago: the player on screen, the logged-in player, then the others. */
 	private List<String> order()
 	{
+		Instant recent = clock.instant().minus(SKIP);
 		return roster.keySet().stream()
+			.filter(key -> !checked.getOrDefault(key, Instant.MIN).isAfter(recent))
 			.sorted(Comparator.comparingInt(this::rank).thenComparing(Comparator.naturalOrder()))
 			.collect(Collectors.toList());
 	}
@@ -153,6 +188,7 @@ final class Tracker
 
 	private void next()
 	{
+		pending = null;
 		String key = queue.poll();
 		if (key == null)
 		{
@@ -162,22 +198,74 @@ final class Tracker
 		Player player = roster.get(key);
 		try
 		{
-			// The answer is null for a player that is not on the hiscores, who counts as checked.
-			HiscoreResult result = hiscores.lookup(player.getName(), player.getType());
-			if (result != null)
-			{
-				record(player.getName(), result);
-			}
+			answered(key, player.getName(), hiscores.lookup(player.getName(), player.getType()));
 		}
 		catch (IOException e)
 		{
-			log.warn("The hiscores lookup of {} failed", key, e);
+			if (gapMillis == LIMIT.toMillis())
+			{
+				log.warn("The hiscores keep failing, so the pass stops", e);
+				end();
+				return;
+			}
+			failed(key, e);
 		}
-		done++;
-		listener.progress(done, total);
+		later();
+	}
+
+	/** The answer is null for a player that is not on the hiscores, who counts as checked. */
+	private void answered(String key, String name, @Nullable HiscoreResult result)
+	{
+		checked.put(key, clock.instant());
+		if (result != null)
+		{
+			record(name, result);
+		}
+		gapMillis = GAP.toMillis();
+		settled();
+	}
+
+	private void failed(String key, IOException error)
+	{
+		log.debug("The hiscores lookup of {} failed", key, error);
+		gapMillis = Math.min(LIMIT.toMillis(), gapMillis * 2);
+		if (retried.add(key))
+		{
+			queue.addLast(key);
+		}
+		else
+		{
+			settled();
+		}
+	}
+
+	private void later()
+	{
 		if (!queue.isEmpty())
 		{
-			scheduler.schedule(this::next, GAP.toMillis(), TimeUnit.MILLISECONDS);
+			pending = scheduler.schedule(this::next, gapMillis, TimeUnit.MILLISECONDS);
+		}
+	}
+
+	private void settled()
+	{
+		done++;
+		listener.progress(done, total);
+	}
+
+	/** Drops what is left of the pass. The pass is over at the players it checked so far. */
+	private void end()
+	{
+		queue.clear();
+		if (pending != null)
+		{
+			pending.cancel(false);
+			pending = null;
+		}
+		if (done < total)
+		{
+			total = done;
+			listener.progress(done, total);
 		}
 	}
 

@@ -78,7 +78,7 @@ public class TrackerTest
 		{
 			return tracker;
 		}
-		tracker = new Tracker(hiscores.client(), store, scheduler, new Tracker.Listener()
+		tracker = new Tracker(hiscores.client(), store, scheduler, scheduler.clock(), new Tracker.Listener()
 		{
 			@Override
 			public void updated(String player)
@@ -118,6 +118,7 @@ public class TrackerTest
 		scheduler.runAll();
 		updated.clear();
 
+		scheduler.runFor(Tracker.SKIP);
 		tracker().refreshAll();
 		scheduler.runAll();
 
@@ -141,6 +142,37 @@ public class TrackerTest
 
 		scheduler.runFor(Duration.ofMillis(1));
 		assertEquals(Arrays.asList("b0aty", "framed"), hiscores.requests);
+	}
+
+	@Test
+	public void aRefreshDuringAPassStartsNoSecondPass()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Framed", HiscoreEndpoint.NORMAL);
+		hiscores.delay = Duration.ofSeconds(5);
+
+		tracker().refreshAll();
+		scheduler.runFor(Duration.ofSeconds(1));
+		tracker().refreshAll();
+		tracker().start("B0aty", HiscoreEndpoint.NORMAL);
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("b0aty", "framed"), hiscores.requests);
+	}
+
+	@Test
+	public void aLoginDuringAPassLooksUpTheLoggedInPlayerAtItsEnd()
+	{
+		track("Framed", HiscoreEndpoint.NORMAL);
+		track("Zed", HiscoreEndpoint.NORMAL);
+
+		tracker().refreshAll();
+		scheduler.runFor(Duration.ZERO);
+		tracker().start("B0aty", HiscoreEndpoint.NORMAL);
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("framed", "zed", "b0aty"), hiscores.requests);
+		assertEquals("3/3", progress.get(progress.size() - 1));
 	}
 
 	@Test
@@ -198,6 +230,92 @@ public class TrackerTest
 		assertTrue(progress.contains("2/2"));
 	}
 
+	@Test
+	public void aFailedLookupDoublesTheGapAndItsPlayerIsTriedOnceMoreAtTheBack()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Framed", HiscoreEndpoint.NORMAL);
+		hiscores.failures.put("b0aty", 1);
+
+		tracker().refreshAll();
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList("b0aty", "framed", "b0aty"), hiscores.requests);
+		assertEquals(Arrays.asList(0L, 2000L, 3000L), hiscores.times);
+		assertEquals(Arrays.asList("Framed", "B0aty"), updated);
+		assertEquals(Arrays.asList("0/2", "1/2", "2/2"), progress);
+	}
+
+	@Test
+	public void aSecondFailureCountsThePlayerAsCheckedAndTheNextPassTriesItAgain()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Framed", HiscoreEndpoint.NORMAL);
+		hiscores.failures.put("b0aty", 2);
+
+		tracker().refreshAll();
+		scheduler.runAll();
+		assertEquals(Arrays.asList("b0aty", "framed", "b0aty"), hiscores.requests);
+		assertEquals("2/2", progress.get(progress.size() - 1));
+
+		tracker().refreshAll();
+		scheduler.runAll();
+		assertEquals(Arrays.asList("b0aty", "framed", "b0aty", "b0aty"), hiscores.requests);
+		assertEquals(Collections.singletonList("B0aty"), updated.subList(1, 2));
+	}
+
+	@Test
+	public void whenTheHiscoresKeepFailingTheGapStopsAtTheLimitAndThePassStops()
+	{
+		for (char c = 'a'; c <= 'j'; c++)
+		{
+			track("player " + c, HiscoreEndpoint.NORMAL);
+			hiscores.failures.put("player " + c, Integer.MAX_VALUE);
+		}
+
+		tracker().refreshAll();
+		scheduler.runAll();
+
+		assertEquals(Arrays.asList(0L, 2000L, 6000L, 14000L, 30000L, 60000L), hiscores.times);
+		assertEquals("0/0", progress.get(progress.size() - 1));
+	}
+
+	@Test
+	public void aStopDropsWhatIsLeftOfThePass()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Framed", HiscoreEndpoint.NORMAL);
+
+		tracker().refreshAll();
+		scheduler.runFor(Duration.ZERO);
+		tracker().stop();
+		scheduler.runAll();
+
+		assertEquals(Collections.singletonList("b0aty"), hiscores.requests);
+		assertEquals(Arrays.asList("0/2", "1/2", "1/1"), progress);
+	}
+
+	@Test
+	public void aPlayerCheckedAMomentAgoIsSkipped()
+	{
+		track("B0aty", HiscoreEndpoint.NORMAL);
+		track("Nobody Here", HiscoreEndpoint.NORMAL);
+		tracker().refreshAll();
+		scheduler.runAll();
+		assertEquals(2, hiscores.requests.size());
+
+		tracker().start("B0aty", HiscoreEndpoint.NORMAL);
+		tracker().refreshAll();
+		scheduler.runFor(Tracker.SKIP.minusSeconds(10));
+		assertEquals(2, hiscores.requests.size());
+		assertEquals("0/0", progress.get(progress.size() - 1));
+
+		scheduler.runFor(Duration.ofSeconds(10));
+		tracker().refreshAll();
+		scheduler.runAll();
+		assertEquals(4, hiscores.requests.size());
+	}
+
 	/**
 	 * The hiscores of RuneLite, answering from the recorded files in the test resources. A name with
 	 * no file is not on the hiscores. A call blocks the scheduler of the test for {@link #delay}.
@@ -206,6 +324,9 @@ public class TrackerTest
 	{
 		private final List<String> requests = new ArrayList<>();
 		private final List<HiscoreEndpoint> endpoints = new ArrayList<>();
+		private final List<Long> times = new ArrayList<>();
+		/** For each name, how many lookups in a row get a 502 before it is answered. */
+		private final Map<String, Integer> failures = new HashMap<>();
 		private final Map<String, String> answers = new HashMap<>();
 		private final ManualScheduler scheduler;
 		private Duration delay = Duration.ZERO;
@@ -233,6 +354,7 @@ public class TrackerTest
 		{
 			String player = Objects.requireNonNull(request.url().queryParameter("player")).toLowerCase();
 			requests.add(player);
+			times.add(scheduler.now);
 			endpoints.add(Arrays.stream(HiscoreEndpoint.values())
 				.filter(endpoint -> endpoint.getHiscoreURL().encodedPath().equals(request.url().encodedPath()))
 				.findFirst().orElseThrow());
@@ -240,6 +362,12 @@ public class TrackerTest
 
 			String file = answers.get(player);
 			Response.Builder response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1);
+			int failing = failures.getOrDefault(player, 0);
+			if (failing > 0)
+			{
+				failures.put(player, failing - 1);
+				return response.code(502).message("Bad Gateway").body(ResponseBody.create(null, "")).build();
+			}
 			if (file == null)
 			{
 				return response.code(404).message("Not Found").body(ResponseBody.create(null, "")).build();
