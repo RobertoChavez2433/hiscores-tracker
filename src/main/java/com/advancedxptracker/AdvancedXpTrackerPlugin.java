@@ -43,7 +43,7 @@ import net.runelite.client.util.ImageUtil;
 @Slf4j
 @PluginDescriptor(
 	name = "Hiscores Tracker",
-	description = "Track player stats and gains with complete hiscores display. Multiple accounts, historical data, and daily progress tracking.",
+	description = "Track the hiscores of you and your friends, with gains by day, week, month and year.",
 	tags = {"hiscores", "stats", "tracking", "gains", "xp", "experience", "skills", "bosses", "clues"}
 )
 public class AdvancedXpTrackerPlugin extends Plugin
