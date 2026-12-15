@@ -132,8 +132,8 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910", "+722,400 xp", "90", "Prayer");
-		assertSequence(texts, "Attack", "#12,000", "13,401,234", "99", "Defence");
+		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910 xp", "+722,400 xp", "90", "Prayer");
+		assertSequence(texts, "Attack", "#12,000", "13,401,234 xp", "99", "Defence");
 		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
 	}
 
