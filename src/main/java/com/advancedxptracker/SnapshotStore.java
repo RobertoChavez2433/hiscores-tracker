@@ -113,14 +113,14 @@ final class SnapshotStore
 	 * @return null when the player has no history, or the day is before its start
 	 */
 	@Nullable
-	synchronized Snapshot asOf(String player, LocalDate utcDay) throws IOException
+	synchronized Snapshot asOf(String player, LocalDate day) throws IOException
 	{
 		History history = read(file(fileName(player)));
-		if (history.startDay == null || utcDay.isBefore(history.startDay))
+		if (history.startDay == null || day.isBefore(history.startDay))
 		{
 			return null;
 		}
-		return utcDay.equals(history.startDay) ? history.start : fold(history.rows.headMap(utcDay, false));
+		return day.equals(history.startDay) ? history.start : fold(history.rows.headMap(day, false));
 	}
 
 	/** The day of the start of the player, from which every period counts, or null when it has no history. */
@@ -234,9 +234,9 @@ final class SnapshotStore
 	}
 
 	/**
-	 * A row dated after today comes from a clock in another time zone, such as the UTC days that
-	 * earlier versions kept, and is read as a row of today, so that it is neither the newest numbers
-	 * nor left out of the baseline of tomorrow.
+	 * A row or a start dated after today comes from a clock in another time zone, such as the UTC
+	 * days that earlier versions kept, and is read as of today, so that the row is neither the newest
+	 * numbers nor left out of the baseline of tomorrow, and the player has a Day view today.
 	 */
 	private static History history(@Nullable Stored stored, LocalDate today)
 	{
@@ -270,6 +270,10 @@ final class SnapshotStore
 			{
 				history.startDay = history.rows.firstKey();
 				history.start = history.rows.firstEntry().getValue();
+			}
+			if (history.startDay != null && history.startDay.isAfter(today))
+			{
+				history.startDay = today;
 			}
 		}
 		return history;

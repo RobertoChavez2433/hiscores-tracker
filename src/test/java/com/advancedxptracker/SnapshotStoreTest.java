@@ -15,6 +15,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import net.runelite.api.Experience;
+import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreResult;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
@@ -443,6 +444,25 @@ public class SnapshotStoreTest
 		assertEquals(unranked(50_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-12")));
 		newYork.set("2026-12-14T03:00:00Z");
 		assertEquals(unranked(70_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-13")));
+	}
+
+	@Test
+	public void aStartDatedAfterTodayIsReadAsToday() throws IOException
+	{
+		// Earlier versions kept UTC days, so a player first looked up at 21:00 in New York started on 13 December.
+		clock.set("2026-12-13T02:00:00Z");
+		store().record(PLAYER, snapshot(1000, 50_000L, 12));
+
+		MovableClock newYork = new MovableClock("2026-12-13T03:00:00Z", ZoneId.of("America/New_York"));
+		SnapshotStore store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork);
+		LocalDate today = LocalDate.parse("2026-12-12");
+		assertEquals(today, store.since(PLAYER));
+		store.record(PLAYER, snapshot(1000, 60_000L, 12));
+
+		PlayerView day = PlayerView.of(store, PLAYER, HiscoreEndpoint.NORMAL, PlayerView.Span.DAY, 0, today);
+		assertEquals(today, day.getFirst());
+		assertEquals(today, day.getLast());
+		assertEquals(Long.valueOf(10_000L), day.getGains().get(HiscoreSkill.ATTACK));
 	}
 
 	private SnapshotStore store()

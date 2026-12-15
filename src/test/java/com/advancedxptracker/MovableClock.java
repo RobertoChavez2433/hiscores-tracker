@@ -28,6 +28,12 @@ final class MovableClock extends Clock
 		this.now = now;
 	}
 
+	MovableClock(Supplier<Instant> now, ZoneId zone)
+	{
+		this.now = now;
+		this.zone = zone;
+	}
+
 	void set(String now)
 	{
 		Instant instant = Instant.parse(now);
