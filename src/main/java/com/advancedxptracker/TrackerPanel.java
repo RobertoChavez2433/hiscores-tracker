@@ -1142,7 +1142,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		void show(@Nullable Skill entry, @Nullable Long gain)
 		{
 			level.setText(entry == null ? "–" : String.valueOf(entry.getLevel()));
-			xp.setText(entry == null ? "–" : full(entry.getExperience()));
+			xp.setText(entry == null ? "–" : full(entry.getExperience()) + " xp");
 			rank.setText(entry == null || entry.getRank() <= 0 ? "" : "#" + full(entry.getRank()));
 			String plus = plus(gain, TrackerPanel::full);
 			this.gain.setText(plus.isEmpty() ? "" : plus + " xp");
