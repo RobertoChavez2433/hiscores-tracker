@@ -483,6 +483,39 @@ public class TrackerPanelTest
 		assertTrue(texts(panel).contains("+1,000"));
 	}
 
+	@Test
+	public void aScoreThatWentDownReadsMinus() throws Exception
+	{
+		store.record("Tin Whistle", scores(10_000, 600, 12));
+		clock.set("2026-12-12T20:00:00Z");
+		store.record("Tin Whistle", scores(10_000, 560, 12));
+		TrackerPanel panel = panel();
+
+		assertSequence(texts(panel), "No XP gained", "-40", "560 LMS", "▾ Skills");
+	}
+
+	@Test
+	public void theGroupTabShowsAPeriodInWhichNoMemberGainedXp() throws Exception
+	{
+		store.record("B0aty", scores(10_000, 600, 12));
+		store.record("Framed", scores(20_000, 600, 3));
+		clock.set("2026-12-12T20:00:00Z");
+		store.record("Framed", scores(20_000, 600, 5));
+		settings.values.put(Tracker.ROSTER_KEY + "B0aty", "NORMAL");
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		settings.values.put(Tracker.MEMBERS_KEY, "b0aty,framed");
+		groupSetting = true;
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+
+		select((MaterialTab) reading(panel, "Group"));
+		settle();
+
+		assertSequence(texts(panel), "No XP gained", "B0aty", "No gains today", "Framed", "2 kills");
+		assertSequence(texts(panel), "▾ Group gains", "Gained · top member", "+2", "kills · most Framed");
+	}
+
 	/** A panel on the store and a new tracker, which builds its views with the executor. */
 	private TrackerPanel panel(Executor executor)
 	{
@@ -596,6 +629,15 @@ public class TrackerPanelTest
 		Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
 		entries.put(HiscoreSkill.ATTACK, skill(1000, attackXp));
 		entries.put(HiscoreSkill.OVERALL, skill(1000, attackXp));
+		return new Snapshot(entries);
+	}
+
+	/** A player with Attack, a score of Last Man Standing and kills of Zulrah. */
+	private static Snapshot scores(long attackXp, int lms, int zulrah)
+	{
+		Map<HiscoreSkill, Skill> entries = new EnumMap<>(snapshot(attackXp).entries());
+		entries.put(HiscoreSkill.LAST_MAN_STANDING, new Skill(1000, lms, -1));
+		entries.put(HiscoreSkill.ZULRAH, new Skill(1000, zulrah, -1));
 		return new Snapshot(entries);
 	}
 
