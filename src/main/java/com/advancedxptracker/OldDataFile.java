@@ -13,7 +13,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
@@ -76,12 +75,12 @@ final class OldDataFile
 
 	/**
 	 * Moves the hiscores rows of each player into new files under the folder of the store, as one row
-	 * for each UTC day, then renames the old file so that this runs once. Rows that the old versions
+	 * for each day in the zone, then renames the old file so that this runs once. Rows that the old versions
 	 * took from the game hold no bosses and no ranks, and are skipped. Each name is tracked in the
 	 * case in which it was added: the old versions kept its account type under its lower-case name,
 	 * or kept none for Normal. Run it before the tracker reads the roster, off the client thread.
 	 */
-	static void migrate(File oldFile, Filepath storeDir, Gson gson, Tracker.Settings settings) throws IOException
+	static void migrate(File oldFile, Filepath storeDir, Gson gson, Tracker.Settings settings, ZoneId zone) throws IOException
 	{
 		if (!oldFile.exists())
 		{
@@ -103,7 +102,7 @@ final class OldDataFile
 
 		if (players != null)
 		{
-			DayClock clock = new DayClock();
+			DayClock clock = new DayClock(zone);
 			SnapshotStore store = new SnapshotStore(storeDir, gson, clock);
 			for (List<OldSnapshot> snapshots : players.values())
 			{
@@ -135,7 +134,7 @@ final class OldDataFile
 		settings.set(Tracker.ROSTER_KEY + name, type == null ? HiscoreEndpoint.NORMAL.name() : type);
 	}
 
-	/** Records the last hiscores row of each UTC day, in order of day, as the store would have. */
+	/** Records the last hiscores row of each day in the zone of the clock, in order of day, as the store would have. */
 	private static void move(String name, List<OldSnapshot> snapshots, SnapshotStore store, DayClock clock) throws IOException
 	{
 		if (store.latest(name) != null)
@@ -150,7 +149,7 @@ final class OldDataFile
 			{
 				continue;
 			}
-			LocalDate day = Instant.ofEpochMilli(old.timestamp).atZone(ZoneOffset.UTC).toLocalDate();
+			LocalDate day = Instant.ofEpochMilli(old.timestamp).atZone(clock.zone).toLocalDate();
 			OldSnapshot kept = lastOfDay.get(day);
 			if (kept == null || kept.timestamp <= old.timestamp)
 			{
@@ -194,15 +193,21 @@ final class OldDataFile
 		entries.put(skill, entry);
 	}
 
-	/** Noon UTC of the day that is being moved. */
+	/** Noon of the day that is being moved, in the zone of the player. */
 	private static final class DayClock extends Clock
 	{
+		private final ZoneId zone;
 		private LocalDate day = LocalDate.EPOCH;
+
+		DayClock(ZoneId zone)
+		{
+			this.zone = zone;
+		}
 
 		@Override
 		public ZoneId getZone()
 		{
-			return ZoneOffset.UTC;
+			return zone;
 		}
 
 		@Override
@@ -214,7 +219,7 @@ final class OldDataFile
 		@Override
 		public Instant instant()
 		{
-			return day.atTime(12, 0).toInstant(ZoneOffset.UTC);
+			return day.atTime(12, 0).atZone(zone).toInstant();
 		}
 	}
 }
