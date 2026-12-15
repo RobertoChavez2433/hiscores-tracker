@@ -97,6 +97,10 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private static final int BIG_ICON = 20;
 	/** The account types that a player can be added with, with the icons of the Hiscore plugin of RuneLite. */
 	private static final Map<HiscoreEndpoint, ImageIcon> TYPES = new EnumMap<>(HiscoreEndpoint.class);
+	/** The name of each account type on its button. */
+	private static final Map<HiscoreEndpoint, String> TYPE_NAMES = new EnumMap<>(HiscoreEndpoint.class);
+	/** Which players each account type is for, under the buttons. */
+	private static final Map<HiscoreEndpoint, String> TYPE_HINTS = new EnumMap<>(HiscoreEndpoint.class);
 	/** The arrow of a level gained. It is drawn because the arrow of the RuneScape font sits below the middle of the line. */
 	private static final Icon LEVEL_UP = new Icon()
 	{
@@ -131,6 +135,15 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			TYPES.put(type, new ImageIcon(ImageUtil.loadImageResource(HiscorePlugin.class, type.name().toLowerCase(Locale.ROOT) + ".png")));
 		}
+		TYPE_NAMES.put(HiscoreEndpoint.NORMAL, "Normal");
+		TYPE_NAMES.put(HiscoreEndpoint.IRONMAN, "Ironman");
+		TYPE_NAMES.put(HiscoreEndpoint.HARDCORE_IRONMAN, "Hardcore");
+		TYPE_NAMES.put(HiscoreEndpoint.ULTIMATE_IRONMAN, "Ultimate");
+		// A group ironman is only on the main hiscores, and a hardcore who died is frozen on the hardcore ones.
+		TYPE_HINTS.put(HiscoreEndpoint.NORMAL, "Main hiscores. Also group ironmen.");
+		TYPE_HINTS.put(HiscoreEndpoint.IRONMAN, "Also a hardcore who has died.");
+		TYPE_HINTS.put(HiscoreEndpoint.HARDCORE_IRONMAN, "Stops counting if they die.");
+		TYPE_HINTS.put(HiscoreEndpoint.ULTIMATE_IRONMAN, "Ultimate ironman hiscores.");
 		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_HUNTER, "BH hunter");
 		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_ROGUE, "BH rogue");
 		SHORT_NAMES.put(HiscoreSkill.LAST_MAN_STANDING, "LMS");
@@ -151,7 +164,10 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private final MaterialTabGroup tabs = new MaterialTabGroup();
 	private final MaterialTab playersTab = new MaterialTab("Players", tabs, null);
 	private final IconTextField search = new IconTextField();
-	private final MaterialTabGroup typeTabs = new MaterialTabGroup();
+	private final JLabel addQuestion = small(ColorScheme.TEXT_COLOR);
+	private final Map<HiscoreEndpoint, JButton> typeButtons = new EnumMap<>(HiscoreEndpoint.class);
+	private final JLabel typeHint = small(ColorScheme.LIGHT_GRAY_COLOR);
+	private final JButton addButton = new JButton("Add");
 	private final JComboBox<String> picker = new JComboBox<>();
 	private final JButton remove = new JButton("−");
 	private final JLabel removeQuestion = small(ColorScheme.TEXT_COLOR);
@@ -191,6 +207,12 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private boolean groupTab;
 	/** The account type that the search bar adds a player with. */
 	private HiscoreEndpoint type = HiscoreEndpoint.NORMAL;
+	/** The player that the name in the search bar is, so that a tracked player's type is picked once as it is typed. */
+	@Nullable
+	private String typedKey;
+	/** The tracked player that the name in the search bar is, as the roster writes it. */
+	@Nullable
+	private String typedTracked;
 	/** Why the name in the search bar was not added. */
 	@Nullable
 	private String error;
@@ -222,7 +244,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 		tabsRow = gap(tabs);
 		searchRow = gap(search);
-		typeRow = gap(typeTabs);
+		typeRow = gap(addCard());
 		pickRow = gap(pickRow());
 		removeRow = gap(removeConfirm());
 		subtitleRow = gap(subtitle);
@@ -834,19 +856,6 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		placeholder(search, "Add a player");
 		header.add(searchRow);
 
-		typeTabs.setLayout(new GridLayout(1, 0, 2, 0));
-		TYPES.forEach((type, icon) ->
-		{
-			MaterialTab tab = new MaterialTab(icon, typeTabs, null);
-			tab.setToolTipText(type.getName());
-			tab.setOnSelectEvent(() ->
-			{
-				this.type = type;
-				return true;
-			});
-			typeTabs.addTab(tab);
-		});
-		typeTabs.select(typeTabs.getTab(0));
 		typeRow.setVisible(false);
 		header.add(typeRow);
 
@@ -938,6 +947,61 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return row;
 	}
 
+	/**
+	 * What shows under the search bar while a name is typed: the account type to look the player up
+	 * with, what it is for, and the buttons that add the player or let it be. For a name that is
+	 * tracked, its type is picked, and the button saves the type picked in its place.
+	 */
+	private JPanel addCard()
+	{
+		JPanel grid = new JPanel(new GridLayout(2, 2, 2, 2));
+		grid.setOpaque(false);
+		TYPES.forEach((type, icon) ->
+		{
+			JButton button = new JButton(TYPE_NAMES.get(type), icon);
+			button.setFocusable(false);
+			button.setHorizontalAlignment(SwingConstants.LEFT);
+			button.setMargin(new Insets(3, 6, 3, 6));
+			button.setIconTextGap(6);
+			button.setToolTipText(type.getName());
+			button.addActionListener(e -> pick(type));
+			typeButtons.put(type, button);
+			grid.add(button);
+		});
+		pick(type);
+
+		addButton.setFocusable(false);
+		addButton.addActionListener(e -> addSearched());
+		JButton cancel = new JButton("Cancel");
+		cancel.setFocusable(false);
+		cancel.addActionListener(e -> search.setText(""));
+		JPanel buttons = new JPanel(new GridLayout(1, 2, 2, 0));
+		buttons.setOpaque(false);
+		buttons.add(addButton);
+		buttons.add(cancel);
+
+		JPanel card = new JPanel(new DynamicGridLayout(0, 1, 0, 4));
+		card.setOpaque(false);
+		card.add(addQuestion);
+		card.add(grid);
+		card.add(typeHint);
+		card.add(buttons);
+		return card;
+	}
+
+	/** The account type that the search bar adds a player with, lit on its button. */
+	private void pick(HiscoreEndpoint type)
+	{
+		this.type = type;
+		typeButtons.forEach((each, button) ->
+		{
+			boolean on = each == type;
+			button.setBackground(on ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_HOVER_COLOR);
+			button.setForeground(on ? ColorScheme.DARKER_GRAY_COLOR : Color.WHITE);
+		});
+		typeHint.setText(TYPE_HINTS.get(type));
+	}
+
 	/** The question that the remove button asks, in place of a dialog. */
 	private JPanel removeConfirm()
 	{
@@ -986,14 +1050,43 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return true;
 	}
 
-	/** The account types show while a name is typed. */
+	/** The account types show while a name is typed, with the type of a tracked player picked. */
 	private void typed()
 	{
 		error = null;
 		search.setIcon(IconTextField.Icon.SEARCH);
-		typeRow.setVisible(!search.getText().trim().isEmpty());
+		String name = search.getText().trim();
+		typeRow.setVisible(!name.isEmpty() && !groupTab);
+		String key = key(name);
+		String tracked = key == null ? null
+			: roster.keySet().stream().filter(each -> key.equals(key(each))).findFirst().orElse(null);
+		if (!Objects.equals(key, typedKey))
+		{
+			typedKey = key;
+			if (tracked != null)
+			{
+				pick(roster.get(tracked));
+			}
+		}
+		typedTracked = tracked;
+		addQuestion.setText(tracked != null ? "Account type of " + tracked : "Add " + name + " as");
+		addButton.setText(tracked != null ? "Save" : "Add");
 		subtitle();
 		revalidate();
+	}
+
+	/** The key of the name, or null when it is not a player name. */
+	@Nullable
+	private static String key(String name)
+	{
+		try
+		{
+			return name.isEmpty() ? null : SnapshotStore.fileName(name);
+		}
+		catch (IllegalArgumentException e)
+		{
+			return null;
+		}
 	}
 
 	private void addSearched()
@@ -1005,7 +1098,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		try
 		{
-			add(name, type);
+			// A tracked player keeps the name as the roster writes it, whatever its case in the search bar.
+			add(typedTracked != null ? typedTracked : name, type);
 			search.setText("");
 		}
 		catch (IllegalArgumentException e)

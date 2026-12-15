@@ -365,19 +365,100 @@ public class TrackerPanelTest
 		assertFalse(texts(panel).contains("Ironman"));
 
 		type(panel, "B0aty");
-		MaterialTab ironman = (MaterialTab) all(panel).stream()
-			.filter(component -> component instanceof MaterialTab && "Ironman".equals(((MaterialTab) component).getToolTipText()))
-			.findFirst().orElseThrow();
-		select(ironman);
-		enter(panel);
+		assertSequence(texts(panel), "Add B0aty as", "Normal", "Ironman", "Hardcore", "Ultimate", "Main hiscores. Also group ironmen.", "Add", "Cancel");
+		click(panel, "Ironman");
+		assertTrue(texts(panel).contains("Also a hardcore who has died."));
+		click(panel, "Add");
 		scheduler.runAll();
 		settle();
 
 		assertEquals(Collections.singletonList(HiscoreEndpoint.IRONMAN), hiscores.endpoints);
+		assertEquals("IRONMAN", settings.get(Tracker.ROSTER_KEY + "B0aty"));
 		assertEquals("B0aty", picker(panel).getSelectedItem());
 		assertEquals("", search(panel).getText());
+		assertFalse(texts(panel).contains("Ironman"));
 		assertTrue(texts(panel).toString(), texts(panel).stream().anyMatch(text -> text.startsWith("Total ")));
 		assertTrue(button(panel, "−").isEnabled());
+	}
+
+	@Test
+	public void enterInTheSearchBarAddsWithTheTypePicked() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		type(panel, "B0aty");
+		click(panel, "Ultimate");
+		enter(panel);
+		scheduler.runAll();
+		settle();
+
+		assertEquals(Collections.singletonList(HiscoreEndpoint.ULTIMATE_IRONMAN), hiscores.endpoints);
+	}
+
+	@Test
+	public void cancelAddsNothingAndHidesTheTypes() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		type(panel, "B0aty");
+		click(panel, "Cancel");
+		scheduler.runAll();
+		settle();
+
+		assertEquals("", search(panel).getText());
+		assertFalse(texts(panel).contains("Normal"));
+		assertTrue(hiscores.endpoints.isEmpty());
+		assertEquals(0, picker(panel).getItemCount());
+	}
+
+	@Test
+	public void aTrackedNameTypedShowsItsTypeAndSavesAnotherInItsPlace() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "HARDCORE_IRONMAN");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+
+		type(panel, "framed");
+		assertSequence(texts(panel), "Account type of Framed", "Normal", "Ironman", "Hardcore", "Ultimate", "Stops counting if they die.", "Save", "Cancel");
+		click(panel, "Ironman");
+		click(panel, "Save");
+		scheduler.runAll();
+		settle();
+
+		assertEquals(HiscoreEndpoint.IRONMAN, hiscores.endpoints.get(hiscores.endpoints.size() - 1));
+		assertEquals("IRONMAN", settings.get(Tracker.ROSTER_KEY + "Framed"));
+		assertEquals("Framed", picker(panel).getSelectedItem());
+		assertEquals(1, picker(panel).getItemCount());
+	}
+
+	/** Paints each step of adding a player, and of changing the type of one, to {@code build/add-player}. */
+	@Test
+	public void paintAddingAPlayer() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		java.io.File dir = new java.io.File("build/add-player");
+		assertTrue(dir.isDirectory() || dir.mkdirs());
+
+		shot(panel, dir, "1-panel");
+		type(panel, "B0aty");
+		shot(panel, dir, "2-typing-a-name");
+		click(panel, "Ironman");
+		shot(panel, dir, "3-ironman-picked");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		shot(panel, dir, "4-added");
+		type(panel, "framed");
+		shot(panel, dir, "5-typing-a-tracked-name");
+		assertEquals(Collections.emptyList(), cutOff(panel));
+	}
+
+	private static void shot(TrackerPanel panel, java.io.File dir, String name) throws Exception
+	{
+		java.awt.image.BufferedImage image = paint(panel);
+		javax.imageio.ImageIO.write(image.getSubimage(0, 0, image.getWidth(), Math.min(image.getHeight(), 460)), "png", new java.io.File(dir, name + ".png"));
 	}
 
 	@Test

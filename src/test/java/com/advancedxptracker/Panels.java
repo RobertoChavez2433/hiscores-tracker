@@ -101,7 +101,8 @@ final class Panels
 
 	static void click(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException
 	{
-		button(panel, text).doClick();
+		AbstractButton button = button(panel, text);
+		SwingUtilities.invokeAndWait(button::doClick);
 		settle();
 	}
 
