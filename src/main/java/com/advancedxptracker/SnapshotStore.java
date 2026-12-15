@@ -190,13 +190,14 @@ final class SnapshotStore
 	 */
 	private static void dropOlderThanOneYear(History history, LocalDate today)
 	{
-		// After more than a year with no row, the clock may have jumped ahead: nothing folds this time.
-		LocalDate previous = history.rows.lowerKey(today);
-		if (previous != null && previous.isBefore(today.minusYears(1)))
+		NavigableMap<LocalDate, Snapshot> old = history.rows.headMap(today.minusYears(1), false);
+		// A gap of more than a year after the old rows may be a clock that jumped ahead, so they
+		// stay as they are. A player back after a year only keeps a few more rows.
+		LocalDate after = old.isEmpty() ? null : history.rows.higherKey(old.lastKey());
+		if (after != null && after.isAfter(old.lastKey().plusYears(1)))
 		{
 			return;
 		}
-		NavigableMap<LocalDate, Snapshot> old = history.rows.headMap(today.minusYears(1), false);
 		if (old.size() > 1)
 		{
 			LocalDate last = old.lastKey();

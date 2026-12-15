@@ -533,7 +533,12 @@ public class SnapshotStoreTest
 			clock.set(String.format("2026-12-%02dT12:00:00Z", day));
 			store.record(PLAYER, snapshot(1000, 50_000L + day * 1000, 12));
 		}
+		// Several days of play with the clock years ahead.
 		clock.set("2030-01-01T12:00:00Z");
+		store().record(PLAYER, snapshot(1000, 58_000L, 12));
+		clock.set("2030-01-02T12:00:00Z");
+		store().record(PLAYER, snapshot(1000, 59_000L, 12));
+		clock.set("2030-01-03T12:00:00Z");
 		store().record(PLAYER, snapshot(1000, 60_000L, 12));
 
 		clock.set("2026-12-06T12:00:00Z");
