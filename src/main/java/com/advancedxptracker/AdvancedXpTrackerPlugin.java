@@ -104,7 +104,8 @@ public class AdvancedXpTrackerPlugin extends Plugin
 	@Override
 	protected void startUp() throws IOException
 	{
-		Clock clock = Clock.systemUTC();
+		// Days begin at midnight where the player is, in the time zone of their computer.
+		Clock clock = Clock.systemDefaultZone();
 		Filepath dir = getPluginDirectory();
 		Tracker.Settings settings = new Tracker.Settings()
 		{
@@ -136,7 +137,7 @@ public class AdvancedXpTrackerPlugin extends Plugin
 			}
 		};
 		// The scheduler runs one task at a time, so the tracker reads the roster after this.
-		executor.execute(() -> migrate(dir, settings));
+		executor.execute(() -> migrate(dir, settings, clock));
 
 		SnapshotStore store = new SnapshotStore(dir, gson, clock);
 		tracker = new Tracker(hiscoreClient, store, executor, clock, settings);
@@ -240,11 +241,11 @@ public class AdvancedXpTrackerPlugin extends Plugin
 		}
 	}
 
-	private void migrate(Filepath dir, Tracker.Settings settings)
+	private void migrate(Filepath dir, Tracker.Settings settings, Clock clock)
 	{
 		try
 		{
-			OldDataFile.migrate(new File(RuneLite.RUNELITE_DIR, OldDataFile.NAME), dir, gson, settings);
+			OldDataFile.migrate(new File(RuneLite.RUNELITE_DIR, OldDataFile.NAME), dir, gson, settings, clock.getZone());
 		}
 		catch (IOException e)
 		{

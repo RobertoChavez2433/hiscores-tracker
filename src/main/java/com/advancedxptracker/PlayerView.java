@@ -18,8 +18,8 @@ import net.runelite.client.hiscore.HiscoreSkill;
 /**
  * What the panel shows for one player and one period.
  *
- * <p>A period is a calendar period in UTC: a day, a week from Monday, a month from the 1st or a
- * year from 1 Jan. It is the one that holds today, or a whole number of periods before it. It is
+ * <p>A period is a calendar period in the time zone of the player's computer: a day from
+ * midnight, a week from Monday, a month from the 1st or a year from 1 Jan. It is the one that holds today, or a whole number of periods before it. It is
  * clipped to the days from the start of the player to today. Its gain is the numbers at its end
  * minus the numbers at the start of its first day, which on the start day are the first lookup.</p>
  */

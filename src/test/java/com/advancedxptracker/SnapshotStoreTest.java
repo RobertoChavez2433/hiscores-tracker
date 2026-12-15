@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -404,6 +405,44 @@ public class SnapshotStoreTest
 	private static long xpOn(LocalDate first, LocalDate day)
 	{
 		return 50_000L + 1_000L * ChronoUnit.DAYS.between(first, day);
+	}
+
+	@Test
+	public void aDayBeginsAtMidnightInTheZoneOfTheClock() throws IOException
+	{
+		// 21:00 on 12 December in New York is already 13 December in UTC.
+		MovableClock newYork = new MovableClock("2026-12-13T02:00:00Z", ZoneId.of("America/New_York"));
+		SnapshotStore store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork);
+		store.record(PLAYER, snapshot(1000, 50_000L, 12));
+		newYork.set("2026-12-13T04:30:00Z");
+		store.record(PLAYER, snapshot(1000, 60_000L, 12));
+		newYork.set("2026-12-13T05:30:00Z");
+		store.record(PLAYER, snapshot(1000, 70_000L, 12));
+
+		JsonObject rows = rowsOnDisk();
+		assertEquals(2, rows.size());
+		assertEquals("60000", rows.getAsJsonObject("2026-12-12").get("ATTACK").toString());
+		assertEquals("70000", rows.getAsJsonObject("2026-12-13").get("ATTACK").toString());
+		assertEquals(unranked(60_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-13")));
+	}
+
+	@Test
+	public void aRowDatedAfterTodayIsReadAsARowOfToday() throws IOException
+	{
+		// Earlier versions kept UTC days, so a lookup at 21:00 in New York was written on 13 December.
+		store().record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-13T02:00:00Z");
+		store().record(PLAYER, snapshot(1000, 60_000L, 12));
+
+		MovableClock newYork = new MovableClock("2026-12-13T03:00:00Z", ZoneId.of("America/New_York"));
+		SnapshotStore store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork);
+		assertEquals(snapshot(1000, 60_000L, 12), store.latest(PLAYER));
+		store.record(PLAYER, snapshot(1000, 70_000L, 12));
+
+		assertEquals(snapshot(1000, 70_000L, 12), store.latest(PLAYER));
+		assertEquals(unranked(50_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-12")));
+		newYork.set("2026-12-14T03:00:00Z");
+		assertEquals(unranked(70_000L, 12), store.asOf(PLAYER, LocalDate.parse("2026-12-13")));
 	}
 
 	private SnapshotStore store()

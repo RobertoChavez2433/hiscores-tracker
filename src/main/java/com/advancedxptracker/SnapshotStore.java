@@ -10,7 +10,6 @@ import java.io.Writer;
 import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -31,13 +30,13 @@ import net.runelite.client.util.Filepath;
 /**
  * The history of each tracked player, one small file per player.
  *
- * <p>A row is kept for each UTC day on which a lookup showed a new XP or score, and it holds only
+ * <p>A row is kept for each day, in the time zone of the clock, on which a lookup showed a new XP or score, and it holds only
  * the XP or score of the entries that changed since the row before. Ranks are kept once, as they
  * stood at the last write, because only the newest rank is shown. A change of rank alone writes
  * nothing: the newest ranks are kept in memory until the next real change. Levels of skills are
  * not stored, because they follow from the XP.</p>
  *
- * <p>The file also keeps the start of the player: the UTC day and the full numbers of the first
+ * <p>The file also keeps the start of the player: the day and the full numbers of the first
  * lookup ever recorded. A row of a day holds the numbers of the last lookup of that day, so without
  * the start the gain of the first day would be lost. The start is written once and only moves
  * when rows older than a year are folded, so that no period reaches back past the history kept.</p>
@@ -83,7 +82,7 @@ final class SnapshotStore
 		}
 
 		History history = read(file(key));
-		LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+		LocalDate today = LocalDate.now(clock);
 		if (history.startDay == null)
 		{
 			history.startDay = today;
@@ -106,7 +105,7 @@ final class SnapshotStore
 	}
 
 	/**
-	 * The numbers of the player as they stood at the start of a UTC day: the start on the start
+	 * The numbers of the player as they stood at the start of a day: the start on the start
 	 * day, else the fold of every row before that day. A row of that day itself holds numbers from
 	 * later in the day, so it is never the baseline. The gain of a period is
 	 * {@code latest(player).minus(asOf(player, first))}.
@@ -124,7 +123,7 @@ final class SnapshotStore
 		return utcDay.equals(history.startDay) ? history.start : fold(history.rows.headMap(utcDay, false));
 	}
 
-	/** The UTC day of the start of the player, from which every period counts, or null when it has no history. */
+	/** The day of the start of the player, from which every period counts, or null when it has no history. */
 	@Nullable
 	synchronized LocalDate since(String player) throws IOException
 	{
@@ -146,7 +145,7 @@ final class SnapshotStore
 
 	/**
 	 * The file of a player: the start, the rank of each entry at the last write, and the changes of
-	 * each UTC day. A file written before the start was kept has none, and its first row is its start.
+	 * each day. A file written before the start was kept has none, and its first row is its start.
 	 */
 	private static final class Stored
 	{
@@ -222,7 +221,7 @@ final class SnapshotStore
 
 		try (Reader reader = file.openBufferedReader())
 		{
-			return history(gson.fromJson(reader, Stored.class));
+			return history(gson.fromJson(reader, Stored.class), LocalDate.now(clock));
 		}
 		// Not JSON, or JSON with a day or a number that cannot be read.
 		catch (RuntimeException e)
@@ -234,12 +233,21 @@ final class SnapshotStore
 		}
 	}
 
-	private static History history(@Nullable Stored stored)
+	/**
+	 * A row dated after today comes from a clock in another time zone, such as the UTC days that
+	 * earlier versions kept, and is read as a row of today, so that it is neither the newest numbers
+	 * nor left out of the baseline of tomorrow.
+	 */
+	private static History history(@Nullable Stored stored, LocalDate today)
 	{
 		History history = new History();
 		if (stored != null && stored.days != null)
 		{
-			stored.days.forEach((day, row) -> history.rows.put(LocalDate.parse(day), fromRow(row)));
+			stored.days.forEach((day, row) ->
+			{
+				LocalDate date = LocalDate.parse(day);
+				history.rows.merge(date.isAfter(today) ? today : date, fromRow(row), Snapshot::updatedBy);
+			});
 			Map<HiscoreSkill, Integer> ranks = new EnumMap<>(HiscoreSkill.class);
 			if (stored.ranks != null)
 			{

@@ -55,7 +55,7 @@ public class OldDataFileTest
 		copyRecordedFile();
 		settings.set(Tracker.ROSTER_KEY + "iron friend", "IRONMAN");
 
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 
 		assertEquals(Map.of(
 			Tracker.ROSTER_KEY + "Test Player", "NORMAL",
@@ -81,7 +81,7 @@ public class OldDataFileTest
 	public void theLastHiscoresRowOfEachUtcDayIsKeptAndRowsFromTheGameAreSkipped() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 
 		SnapshotStore store = store();
 		assertNull(store.asOf("Test Player", LocalDate.parse("2026-10-31")));
@@ -95,7 +95,7 @@ public class OldDataFileTest
 	public void everyKeyOfTheOldVersionsThatRuneLiteKnowsIsMoved() throws IOException
 	{
 		copyRecordedFile();
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 
 		// 113 old keys, less two unranked entries and four that RuneLite does not list:
 		// Grid Points, Deadman Points and the two legacy Bounty Hunter entries.
@@ -111,7 +111,7 @@ public class OldDataFileTest
 	{
 		copyRecordedFile();
 		byte[] original = Files.readAllBytes(oldFile.toPath());
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 
 		File migrated = new File(folder.getRoot(), OldDataFile.NAME + ".migrated");
 		assertFalse(oldFile.exists());
@@ -119,7 +119,7 @@ public class OldDataFileTest
 
 		long written = new File(dir, "test_player.json").lastModified();
 		int writes = settings.writes;
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 		assertEquals(written, new File(dir, "test_player.json").lastModified());
 		assertEquals(writes, settings.writes);
 	}
@@ -127,7 +127,7 @@ public class OldDataFileTest
 	@Test
 	public void aUserWithNoOldFileHasNothingToMove() throws IOException
 	{
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 		assertFalse(dir.exists());
 	}
 
@@ -136,7 +136,7 @@ public class OldDataFileTest
 	{
 		Files.write(oldFile.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
 
-		OldDataFile.migrate(oldFile, storeDir, gson, settings);
+		OldDataFile.migrate(oldFile, storeDir, gson, settings, ZoneOffset.UTC);
 		assertTrue(settings.values.isEmpty());
 		assertFalse(oldFile.exists());
 		assertTrue(new File(folder.getRoot(), OldDataFile.NAME + ".migrated").exists());

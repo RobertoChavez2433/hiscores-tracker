@@ -6,14 +6,21 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.function.Supplier;
 
-/** A clock in UTC that a test sets by hand, or that reads the time from elsewhere. */
+/** A clock, in UTC unless a zone is given, that a test sets by hand, or that reads the time from elsewhere. */
 final class MovableClock extends Clock
 {
 	private Supplier<Instant> now;
+	private ZoneId zone = ZoneOffset.UTC;
 
 	MovableClock(String now)
 	{
 		set(now);
+	}
+
+	MovableClock(String now, ZoneId zone)
+	{
+		set(now);
+		this.zone = zone;
 	}
 
 	MovableClock(Supplier<Instant> now)
@@ -30,7 +37,7 @@ final class MovableClock extends Clock
 	@Override
 	public ZoneId getZone()
 	{
-		return ZoneOffset.UTC;
+		return zone;
 	}
 
 	@Override
