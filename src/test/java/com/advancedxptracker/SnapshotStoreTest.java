@@ -291,12 +291,38 @@ public class SnapshotStoreTest
 	}
 
 	@Test
-	public void thereIsNoBaselineBeforeTheFirstRow() throws IOException
+	public void theFirstLookupIsKeptAsTheStartForGood() throws IOException
 	{
 		SnapshotStore store = store();
 		store.record(PLAYER, snapshot(1000, 50_000L, 12));
-		assertNull(store.asOf(PLAYER, LocalDate.parse("2026-12-12")));
-		assertNull(store.asOf("someone_else", LocalDate.parse("2026-12-13")));
+		clock.set("2026-12-12T20:00:00Z");
+		store.record(PLAYER, snapshot(1000, 53_000L, 12));
+		clock.set("2026-12-13T09:00:00Z");
+		store.record(PLAYER, snapshot(1000, 54_000L, 12));
+
+		SnapshotStore restarted = store();
+		assertEquals(LocalDate.parse("2026-12-12"), restarted.since(PLAYER));
+		assertEquals(unranked(50_000L, 12), restarted.asOf(PLAYER, LocalDate.parse("2026-12-12")));
+		assertEquals(unranked(53_000L, 12), restarted.asOf(PLAYER, LocalDate.parse("2026-12-13")));
+		assertNull(restarted.asOf(PLAYER, LocalDate.parse("2026-12-11")));
+		assertNull(restarted.since("someone_else"));
+		assertNull(restarted.asOf("someone_else", LocalDate.parse("2026-12-13")));
+	}
+
+	@Test
+	public void aFileWrittenBeforeTheStartWasKeptStartsAtItsFirstRow() throws IOException
+	{
+		Files.createDirectories(dir.toPath());
+		Files.write(new File(dir, "test_player.json").toPath(),
+			"{\"ranks\":{\"ATTACK\":1000},\"days\":{\"2026-12-10\":{\"ATTACK\":50000},\"2026-12-11\":{\"ATTACK\":51000}}}"
+				.getBytes(StandardCharsets.UTF_8));
+
+		SnapshotStore store = store();
+		assertEquals(LocalDate.parse("2026-12-10"), store.since(PLAYER));
+		assertEquals(50_000L, store.asOf(PLAYER, LocalDate.parse("2026-12-10")).get(HiscoreSkill.ATTACK).getExperience());
+
+		store.record(PLAYER, snapshot(1000, 52_000L, 12));
+		assertEquals("a write keeps that start", LocalDate.parse("2026-12-10"), store().since(PLAYER));
 	}
 
 	@Test
@@ -335,6 +361,8 @@ public class SnapshotStoreTest
 		assertTrue(rows.has(yearStart.minusDays(1).toString()));
 		assertFalse(rows.has(yearStart.minusDays(2).toString()));
 		assertEquals(2, rows.getAsJsonObject(yearStart.minusDays(1).toString()).size());
+		assertEquals("the start moves to the folded row", yearStart.minusDays(1), restarted.since(PLAYER));
+		assertEquals(restarted.asOf(PLAYER, yearStart), restarted.asOf(PLAYER, yearStart.minusDays(1)));
 	}
 
 	@Test

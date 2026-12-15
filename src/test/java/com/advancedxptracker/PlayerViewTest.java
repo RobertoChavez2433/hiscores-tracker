@@ -68,15 +68,18 @@ public class PlayerViewTest
 	}
 
 	@Test
-	public void aPeriodWithNoRowBeforeItHasNoGain() throws IOException
+	public void aPeriodThatHoldsTheStartCountsFromTheFirstLookup() throws IOException
 	{
 		record("2026-12-12", 10_000);
+		clock.set("2026-12-12T20:00:00Z");
+		store.record(PLAYER, attack(14_000));
 
 		PlayerView day = view(PlayerView.Span.DAY, 0);
-
-		assertEquals(Collections.emptyMap(), day.getGains());
+		assertEquals(Collections.singletonMap(HiscoreSkill.ATTACK, 4_000L), day.getGains());
 		assertFalse(day.isEarlier());
-		assertEquals(10_000, day.getLatest().get(HiscoreSkill.ATTACK).getExperience());
+		PlayerView week = view(PlayerView.Span.WEEK, 0);
+		assertEquals(Collections.singletonMap(HiscoreSkill.ATTACK, 4_000L), week.getGains());
+		assertFalse("no period before the one that holds the start", week.isEarlier());
 	}
 
 	@Test
@@ -96,8 +99,12 @@ public class PlayerViewTest
 	private void record(String day, long attackXp) throws IOException
 	{
 		clock.set(day + "T12:00:00Z");
-		store.record(PLAYER, new Snapshot(Collections.singletonMap(HiscoreSkill.ATTACK,
-			new Skill(1000, Experience.getLevelForXp((int) attackXp), attackXp))));
+		store.record(PLAYER, attack(attackXp));
 		clock.set("2026-12-12T10:00:00Z");
+	}
+
+	private static Snapshot attack(long xp)
+	{
+		return new Snapshot(Collections.singletonMap(HiscoreSkill.ATTACK, new Skill(1000, Experience.getLevelForXp((int) xp), xp)));
 	}
 }

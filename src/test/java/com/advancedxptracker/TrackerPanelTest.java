@@ -558,7 +558,7 @@ public class TrackerPanelTest
 			gains.put(HiscoreSkill.COLLECTIONS_LOGGED, 5L);
 		}
 		Snapshot latest = new Snapshot(entries);
-		return new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 0, TODAY.minusDays(6), TODAY,
+		return new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 0, TODAY.minusDays(6), TODAY, true,
 			latest, start(latest, gains), latest, gains);
 	}
 
