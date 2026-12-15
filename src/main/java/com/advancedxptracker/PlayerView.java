@@ -1,8 +1,10 @@
 package com.advancedxptracker;
 
 import java.io.IOException;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.Period;
+import java.time.temporal.TemporalAdjusters;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -16,9 +18,10 @@ import net.runelite.client.hiscore.HiscoreSkill;
 /**
  * What the panel shows for one player and one period.
  *
- * <p>A period is a run of UTC days that ends today, or a whole number of periods before today. Its
- * gain is the numbers at its end minus the numbers at the start of its first day, or at the start
- * of the player when the period holds it.</p>
+ * <p>A period is a calendar period in UTC: a day, a week from Monday, a month from the 1st or a
+ * year from 1 Jan. It is the one that holds today, or a whole number of periods before it. It is
+ * clipped to the days from the start of the player to today. Its gain is the numbers at its end
+ * minus the numbers at the start of its first day, which on the start day are the first lookup.</p>
  */
 @Value
 class PlayerView
@@ -37,25 +40,42 @@ class PlayerView
 			this.length = length;
 		}
 
-		/** The last day of the period that is the given number of periods before the one that ends today. */
-		LocalDate last(LocalDate today, int back)
+		/** The first day of the calendar period that is the given number of periods before the one that holds today. */
+		LocalDate first(LocalDate today, int back)
 		{
-			return today.minus(length.multipliedBy(back));
+			LocalDate first;
+			switch (this)
+			{
+				case WEEK:
+					first = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+					break;
+				case MONTH:
+					first = today.withDayOfMonth(1);
+					break;
+				case YEAR:
+					first = today.withDayOfYear(1);
+					break;
+				default:
+					first = today;
+			}
+			return first.minus(length.multipliedBy(back));
 		}
 
-		/** The first day of the period that ends on the given day. */
-		LocalDate first(LocalDate last)
+		/** The last day of the calendar period that starts on the given day. */
+		LocalDate last(LocalDate first)
 		{
-			return last.minus(length).plusDays(1);
+			return first.plus(length).minusDays(1);
 		}
 	}
 
 	String name;
 	HiscoreEndpoint type;
 	Span period;
-	/** How many periods before the one that ends today. */
+	/** How many periods before the one that holds today. */
 	int back;
+	/** The first day of the period, or the start of the player when that is later. Today for a player with no history. */
 	LocalDate first;
+	/** The last day of the period, or today when that is earlier. */
 	LocalDate last;
 	/** Whether the period before this one ends on or after the start of the player, so that it can be shown. */
 	boolean earlier;
@@ -107,14 +127,18 @@ class PlayerView
 
 	static PlayerView of(SnapshotStore store, String name, HiscoreEndpoint type, Span period, int back, LocalDate today) throws IOException
 	{
-		LocalDate last = period.last(today, back);
-		LocalDate first = period.first(last);
+		LocalDate from = period.first(today, back);
+		LocalDate to = period.last(from);
 		LocalDate since = store.since(name);
+		LocalDate tracked = since == null ? today : since;
+		LocalDate first = tracked.isAfter(from) ? tracked : from;
+		LocalDate last = to.isAfter(today) ? today : to;
 		Snapshot latest = store.latest(name);
-		Snapshot start = since == null ? null : store.asOf(name, since.isAfter(first) ? since : first);
+		// A member of the group can start after a period that another member reaches back to.
+		Snapshot start = since == null || first.isAfter(last) ? null : store.asOf(name, first);
 		Snapshot end = back == 0 ? latest : store.asOf(name, last.plusDays(1));
 		end = end == null ? Snapshot.EMPTY : end;
-		return new PlayerView(name, type, period, back, first, last, since != null && since.isBefore(first),
+		return new PlayerView(name, type, period, back, first, last, tracked.isBefore(from),
 			latest == null ? Snapshot.EMPTY : latest, start, end, start == null ? Collections.emptyMap() : end.minus(start));
 	}
 }
