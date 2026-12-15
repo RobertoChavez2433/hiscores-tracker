@@ -613,7 +613,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		JLabel levelUp = label(FontManager.getRunescapeFont(), GAIN);
 		if (skill.getType() == HiscoreSkillType.SKILL)
 		{
-			gain.setText("+" + full(value));
+			gain.setText(signed(value, TrackerPanel::full));
 			Skill start = view.getStart() == null ? null : view.getStart().get(skill);
 			int from = start == null ? end.getLevel() : start.getLevel();
 			detail.setText("XP · lvl " + from);
@@ -625,7 +625,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		else
 		{
-			gain.setText("+" + brief(value));
+			gain.setText(signed(value, TrackerPanel::brief));
 			detail.setText(brief(end.getLevel()) + " " + unit(skill));
 		}
 
@@ -699,7 +699,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		column(gains);
 		changes(groupGains, PlayerView.changed(sums), title, (skill, gain) ->
 		{
-			gain.setText("+" + brief(sums.get(skill)));
+			gain.setText(signed(sums.get(skill), TrackerPanel::brief));
 			JLabel detail = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
 			detail.setText(unit(skill) + " · most " + top.get(skill).getName());
 			JPanel row = row(icon(skill, BIG_ICON));
@@ -756,7 +756,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		String lower = title.toLowerCase(Locale.ROOT);
 		JLabel detail = small(ColorScheme.LIGHT_GRAY_COLOR);
-		detail.setText(parts.isEmpty() ? "No gains " + lower : String.join(" · ", parts));
+		detail.setText(!parts.isEmpty() ? String.join(" · ", parts) : xp.getText().isEmpty() ? "No gains " + lower : "");
 
 		JPanel top = line();
 		top.add(name, BorderLayout.CENTER);
@@ -1304,10 +1304,14 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 	/**
 	 * Lays out the cells of one number column. The column is as wide as its widest number. Each
-	 * number starts at the same edge, and its sign, a {@code +} or a {@code #}, hangs to the left.
+	 * number starts at the same edge, and its sign, a {@code +}, a {@code -} or a {@code #}, hangs to the left.
 	 */
 	private static void column(List<JLabel> cells)
 	{
+		if (cells.isEmpty())
+		{
+			return;
+		}
 		FontMetrics metrics = cells.get(0).getFontMetrics(cells.get(0).getFont());
 		int hang = 0;
 		int width = 0;
@@ -1326,12 +1330,18 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 	private static String sign(String text)
 	{
-		return text.startsWith("+") || text.startsWith("#") ? text.substring(0, 1) : "";
+		return text.startsWith("+") || text.startsWith("-") || text.startsWith("#") ? text.substring(0, 1) : "";
 	}
 
 	private static String plus(@Nullable Long gain, LongFunction<String> format)
 	{
-		return gain == null || gain <= 0 ? "" : "+" + format.apply(gain);
+		return gain == null || gain <= 0 ? "" : signed(gain, format);
+	}
+
+	/** A change with its sign. A score such as that of Last Man Standing can go down. */
+	private static String signed(long change, LongFunction<String> format)
+	{
+		return (change > 0 ? "+" : "-") + format.apply(Math.abs(change));
 	}
 
 	/** A number in at most five characters: the full figure below 10,000, then three digits and a unit. */
