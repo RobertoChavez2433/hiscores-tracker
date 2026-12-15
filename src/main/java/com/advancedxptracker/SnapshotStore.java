@@ -81,7 +81,14 @@ final class SnapshotStore
 			return false;
 		}
 
-		History history = read(file(key));
+		History history = read(key);
+		if (history.ahead)
+		{
+			// A file from the future is kept as it is, and the numbers stay in memory, until the clock is right.
+			log.warn("The history of {} has days after tomorrow, so the clock of this computer is wrong and nothing is written", key);
+			newest.put(key, merged);
+			return true;
+		}
 		LocalDate today = LocalDate.now(clock);
 		if (history.startDay == null)
 		{
@@ -115,7 +122,7 @@ final class SnapshotStore
 	@Nullable
 	synchronized Snapshot asOf(String player, LocalDate day) throws IOException
 	{
-		History history = read(file(fileName(player)));
+		History history = read(fileName(player));
 		if (history.startDay == null || day.isBefore(history.startDay))
 		{
 			return null;
@@ -127,7 +134,7 @@ final class SnapshotStore
 	@Nullable
 	synchronized LocalDate since(String player) throws IOException
 	{
-		return read(file(fileName(player))).startDay;
+		return read(fileName(player)).startDay;
 	}
 
 	/**
@@ -141,6 +148,10 @@ final class SnapshotStore
 		private Snapshot start = Snapshot.EMPTY;
 		private final TreeMap<LocalDate, Snapshot> rows = new TreeMap<>();
 		private Snapshot latest = Snapshot.EMPTY;
+		/** A row or the start was dated tomorrow, and is read as of today. */
+		private boolean moved;
+		/** A row or the start is dated after tomorrow: the clock is wrong, and nothing is written. */
+		private boolean ahead;
 	}
 
 	/**
@@ -206,22 +217,28 @@ final class SnapshotStore
 		Snapshot latest = newest.get(key);
 		if (latest == null)
 		{
-			latest = read(file(key)).latest;
+			latest = read(key).latest;
 			newest.put(key, latest);
 		}
 		return latest;
 	}
 
-	private History read(Filepath file) throws IOException
+	/**
+	 * The file of the player as read. A file with a row or a start of tomorrow is written again at
+	 * once with them on today, so that they stay on the day they were looked up.
+	 */
+	private History read(String key) throws IOException
 	{
+		Filepath file = file(key);
 		if (!file.exists())
 		{
 			return new History();
 		}
 
+		History history;
 		try (Reader reader = file.openBufferedReader())
 		{
-			return history(gson.fromJson(reader, Stored.class), LocalDate.now(clock));
+			history = history(gson.fromJson(reader, Stored.class), LocalDate.now(clock));
 		}
 		// Not JSON, or JSON with a day or a number that cannot be read.
 		catch (RuntimeException e)
@@ -231,12 +248,22 @@ final class SnapshotStore
 			file.moveTo(aside, StandardCopyOption.REPLACE_EXISTING);
 			return new History();
 		}
+		if (history.moved && !history.ahead)
+		{
+			write(key, history, history.latest);
+		}
+		return history;
 	}
 
 	/**
-	 * A row or a start dated after today comes from a clock in another time zone, such as the UTC
-	 * days that earlier versions kept, and is read as of today, so that the row is neither the newest
-	 * numbers nor left out of the baseline of tomorrow, and the player has a Day view today.
+	 * A row or a start dated tomorrow comes from a clock in another time zone, such as the UTC days
+	 * that earlier versions kept for a player west of UTC, and is read as of today. No time zone is
+	 * more than a day ahead, so a day after tomorrow means that the clock is wrong: such a file is
+	 * read as it is and never written, so that no history is lost when the clock is put right.
+	 *
+	 * <p>A player east of UTC has the reverse: rows of the earlier versions dated yesterday in
+	 * UTC can hold lookups of this morning. They stay on yesterday, because a row does not keep the
+	 * time of its lookup. That shifts some hours of gains once, on the day of the update.</p>
 	 */
 	private static History history(@Nullable Stored stored, LocalDate today)
 	{
@@ -246,7 +273,7 @@ final class SnapshotStore
 			stored.days.forEach((day, row) ->
 			{
 				LocalDate date = LocalDate.parse(day);
-				history.rows.merge(date.isAfter(today) ? today : date, fromRow(row), Snapshot::updatedBy);
+				history.rows.merge(on(history, date, today), fromRow(row), Snapshot::updatedBy);
 			});
 			Map<HiscoreSkill, Integer> ranks = new EnumMap<>(HiscoreSkill.class);
 			if (stored.ranks != null)
@@ -271,12 +298,27 @@ final class SnapshotStore
 				history.startDay = history.rows.firstKey();
 				history.start = history.rows.firstEntry().getValue();
 			}
-			if (history.startDay != null && history.startDay.isAfter(today))
+			if (history.startDay != null)
 			{
-				history.startDay = today;
+				history.startDay = on(history, history.startDay, today);
 			}
 		}
 		return history;
+	}
+
+	/** The day as read: tomorrow is today, and a later day is kept, with a note of what was seen. */
+	private static LocalDate on(History history, LocalDate date, LocalDate today)
+	{
+		if (date.equals(today.plusDays(1)))
+		{
+			history.moved = true;
+			return today;
+		}
+		if (date.isAfter(today))
+		{
+			history.ahead = true;
+		}
+		return date;
 	}
 
 	private void write(String key, History history, Snapshot latest) throws IOException

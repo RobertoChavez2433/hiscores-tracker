@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +51,9 @@ public class ZonedSimulationTest
 	private static final int RESTART_EVERY = 21;
 	private static final int SWEEP_EVERY = 100;
 	private static final List<String> ZONES = Arrays.asList("UTC", "America/New_York", "Australia/Sydney",
-		"Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu", "Europe/London", "America/St_Johns");
+		"Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu", "Europe/London", "America/St_Johns",
+		// Summer time begins or ends at midnight.
+		"America/Santiago", "America/Havana");
 	private static final HiscoreSkill[] SKILLS = {HiscoreSkill.ATTACK, HiscoreSkill.SLAYER, HiscoreSkill.FARMING, HiscoreSkill.RUNECRAFT};
 	private static final HiscoreSkill[] SCORES = {HiscoreSkill.ZULRAH, HiscoreSkill.VORKATH, HiscoreSkill.CLUE_SCROLL_ALL, HiscoreSkill.TEMPOROSS};
 	private static final String GHOST = "Pimp Ghost";
@@ -73,16 +76,23 @@ public class ZonedSimulationTest
 	}
 
 	@Test
-	public void anUpdateFromUtcDaysLosesNoGainAndIsExactFromTheSecondDay() throws Exception
+	public void anUpdateFromUtcDaysMatchesTheOracleOnEveryDayAfter() throws Exception
 	{
 		long seed = 4242;
-		for (String zone : Arrays.asList("America/New_York", "Australia/Sydney", "Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu"))
+		for (String zone : Arrays.asList("America/New_York", "Australia/Sydney", "Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu", "America/Santiago"))
 		{
 			for (int hour : new int[]{1, 9, 15, 20, 23})
 			{
 				new World(ZoneId.of(zone), seed++).update(hour);
 			}
 		}
+	}
+
+	@Test
+	public void aComputerThatChangesTimeZoneLosesNothing() throws Exception
+	{
+		new World(ZoneId.of("America/Los_Angeles"), 77).travel(ZoneId.of("Pacific/Auckland"));
+		new World(ZoneId.of("Pacific/Auckland"), 78).travel(ZoneId.of("America/Los_Angeles"));
 	}
 
 	private final class World
@@ -98,6 +108,7 @@ public class ZonedSimulationTest
 		private SnapshotStore store;
 		private Tracker tracker;
 		private int checks;
+		private final Map<String, Map<LocalDate, Map<HiscoreSkill, Long>>> seen = new HashMap<>();
 
 		private World(ZoneId zone, long seed) throws IOException
 		{
@@ -126,14 +137,16 @@ public class ZonedSimulationTest
 				{
 					restart();
 				}
+				play(day, date);
 				if (day == 150)
 				{
+					// During the day, after its lookups.
 					changeType();
 				}
-				play(day, date);
 				LocalDate today = LocalDate.now(clock);
 				boolean sweep = day == DAYS - 1 || day % SWEEP_EVERY == SWEEP_EVERY - 1;
 				check(today, sweep ? Integer.MAX_VALUE : isEdge(today) || isEdge(today.plusDays(1)) ? 1 : 0);
+				stable(today, date);
 			}
 			assertTrue(zone + ": the fold of rows older than a year was played", players.get(0).since.isAfter(FIRST_DAY));
 			checkRequests();
@@ -153,17 +166,26 @@ public class ZonedSimulationTest
 			{
 				play(day, FIRST_DAY.plusDays(day));
 			}
+			// The old version looks up once more an hour before the update, which in the evening west of UTC is tomorrow in UTC.
+			session(FIRST_DAY.plusDays(switchDay), LocalTime.of(hour - 1, 0), true, switchDay);
 			// The update: the client starts again with days of the player's zone, at the hour given.
 			at(FIRST_DAY.plusDays(switchDay), LocalTime.of(hour, 30));
 			clock = new MovableClock(() -> SCHEDULER_START.plusMillis(scheduler.now), zone);
 			restart();
 			LocalDate updated = LocalDate.now(clock);
+			// What the update means: a row or a start of tomorrow, in UTC, is on today. The rest keep their UTC days.
 			for (Player player : players)
 			{
-				if (player.since != null)
+				for (Lookup lookup : player.lookups)
 				{
-					// The store keeps the start of the first lookup, on the UTC day it was made.
-					player.since = store.since(player.name);
+					if (lookup.day.isAfter(updated))
+					{
+						lookup.day = updated;
+					}
+				}
+				if (player.since != null && player.since.isAfter(updated))
+				{
+					player.since = updated;
 				}
 			}
 			for (int day = switchDay; day < switchDay + 30; day++)
@@ -175,58 +197,78 @@ public class ZonedSimulationTest
 				}
 				else
 				{
-					session(date, LocalTime.of(hour, 30), true, day);
+					// No more XP that evening, so only a file read rewrites the rows of tomorrow.
+					tracker.start(players.get(0).name, players.get(0).type);
+					scheduler.runAll();
 				}
 				LocalDate today = LocalDate.now(clock);
-				for (Player player : players)
+				check(today, day == switchDay + 29 ? Integer.MAX_VALUE : 1);
+				stable(today, date);
+			}
+		}
+
+		/**
+		 * Days in one zone, then in a zone a day ahead, then back: a laptop that travels, and the
+		 * client started again in each. Nothing is lost, no gain is negative, and no file is skipped.
+		 */
+		private void travel(ZoneId there) throws IOException
+		{
+			ZoneId home = zone;
+			int day = 0;
+			for (ZoneId leg : new ZoneId[]{home, there, home})
+			{
+				clock = new MovableClock(() -> SCHEDULER_START.plusMillis(scheduler.now), leg);
+				restart();
+				for (int end = day + 15; day < end; day++)
 				{
-					if (player.since == null)
-					{
-						continue;
-					}
-					// Never a loss of numbers: the newest numbers are those of the last lookup.
-					Snapshot latest = store.latest(player.name);
-					player.last().forEach((skill, value) ->
-						assertEquals(zone + " " + player.name + " " + skill + " on " + today,
-							value.longValue(), Snapshot.value(skill, latest.get(skill))));
-					for (PlayerView.Span period : PlayerView.Span.values())
-					{
-						for (int back = 0; back < 2; back++)
-						{
-							PlayerView view = PlayerView.of(store, player.name, player.type, period, back, today);
-							String what = zone + " update at " + hour + ": " + player.name + " " + period + " back " + back + " on " + today;
-							// The period that holds today always has a day; one before the start of the player has none, and the panel does not offer it.
-							assertTrue(what + " starts by its end: " + view.getFirst() + " " + view.getLast(), back > 0 || !view.getFirst().isAfter(view.getLast()));
-							view.getGains().forEach((skill, gain) -> assertTrue(what + " " + skill + " " + gain, gain > 0));
-						}
-					}
-				}
-				// From the second day after the update, every row is on a day of the zone, and the periods that begin then are exact.
-				if (today.isAfter(updated.plusDays(1)))
-				{
+					play(day, FIRST_DAY.plusDays(day));
+					LocalDate today = LocalDate.now(clock);
 					for (Player player : players)
 					{
 						if (player.since == null)
 						{
 							continue;
 						}
-						Map<HiscoreSkill, Long> base = player.at(today.minusDays(1));
-						if (player.since.isAfter(today.minusDays(1)))
-						{
-							continue;
-						}
-						Map<HiscoreSkill, Long> gains = new EnumMap<>(HiscoreSkill.class);
+						Snapshot latest = store.latest(player.name);
 						player.last().forEach((skill, value) ->
+							assertEquals(leg + " " + player.name + " " + skill, value.longValue(), Snapshot.value(skill, latest.get(skill))));
+						for (PlayerView.Span period : PlayerView.Span.values())
 						{
-							long gain = value - base.get(skill);
-							if (gain != 0)
-							{
-								gains.put(skill, gain);
-							}
-						});
-						PlayerView view = PlayerView.of(store, player.name, player.type, PlayerView.Span.DAY, 0, today);
-						assertEquals(zone + " update at " + hour + ": " + player.name + " Day on " + today, gains, view.getGains());
+							PlayerView view = PlayerView.of(store, player.name, player.type, period, 0, today);
+							assertTrue(leg + " " + player.name + " " + period, !view.getFirst().isAfter(view.getLast()));
+							view.getGains().forEach((skill, gain) -> assertTrue(leg + " " + player.name + " " + skill + " " + gain, gain > 0));
+						}
 					}
+				}
+			}
+		}
+
+		/**
+		 * A day that is over never changes: its Day view, as it stood at the end of the day, is the
+		 * same on each of the next three days.
+		 */
+		private void stable(LocalDate today, LocalDate date) throws IOException
+		{
+			for (Player player : players)
+			{
+				if (player.since == null)
+				{
+					continue;
+				}
+				Map<LocalDate, Map<HiscoreSkill, Long>> days = seen.computeIfAbsent(player.name.toLowerCase(Locale.ROOT), key -> new HashMap<>());
+				for (Map.Entry<LocalDate, Map<HiscoreSkill, Long>> day : days.entrySet())
+				{
+					long back = java.time.temporal.ChronoUnit.DAYS.between(day.getKey(), today);
+					if (back >= 1 && back <= 3)
+					{
+						PlayerView view = PlayerView.of(store, player.name, player.type, PlayerView.Span.DAY, (int) back, today);
+						assertEquals(zone + ": " + player.name + " Day " + day.getKey() + " seen again on " + today, day.getValue(), view.getGains());
+					}
+				}
+				// Only when no lookup of this day is still to come: the pass did not cross midnight.
+				if (today.equals(date))
+				{
+					days.put(today, PlayerView.of(store, player.name, player.type, PlayerView.Span.DAY, 0, today).getGains());
 				}
 			}
 		}
@@ -574,7 +616,7 @@ public class ZonedSimulationTest
 
 	private static final class Lookup
 	{
-		private final LocalDate day;
+		private LocalDate day;
 		private final Map<HiscoreSkill, Long> numbers;
 
 		private Lookup(LocalDate day, Map<HiscoreSkill, Long> numbers)

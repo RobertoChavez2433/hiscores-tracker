@@ -465,6 +465,78 @@ public class SnapshotStoreTest
 		assertEquals(Long.valueOf(10_000L), day.getGains().get(HiscoreSkill.ATTACK));
 	}
 
+	@Test
+	public void aClockThatGoesBackLosesNoHistory() throws IOException
+	{
+		SnapshotStore store = store();
+		for (int day = 1; day <= 10; day++)
+		{
+			clock.set(String.format("2026-12-%02dT12:00:00Z", day));
+			store.record(PLAYER, snapshot(1000, 50_000L + day * 1000, 12));
+		}
+		String before = onDisk();
+
+		// The clock goes back five days, then years, as after a reset of the computer.
+		clock.set("2026-12-05T12:00:00Z");
+		assertTrue(store().record(PLAYER, snapshot(1000, 70_000L, 12)));
+		assertEquals(before, onDisk());
+		clock.set("2020-01-01T00:00:00Z");
+		store().record(PLAYER, snapshot(1000, 80_000L, 12));
+		assertEquals(before, onDisk());
+
+		clock.set("2026-12-11T12:00:00Z");
+		SnapshotStore after = store();
+		assertEquals(unranked(57_000L, 12), after.asOf(PLAYER, LocalDate.parse("2026-12-08")));
+		assertEquals(unranked(58_000L, 12), after.asOf(PLAYER, LocalDate.parse("2026-12-09")));
+		assertEquals(LocalDate.parse("2026-12-01"), after.since(PLAYER));
+	}
+
+	@Test
+	public void aRowOfTomorrowIsWrittenOnTodayAtOnceAndItsGainStaysOnThatDay() throws IOException
+	{
+		// Earlier versions kept UTC days: 09:00 and 21:00 in New York on 12 December are on the 12th and the 13th.
+		clock.set("2026-12-12T14:00:00Z");
+		store().record(PLAYER, snapshot(1000, 50_000L, 12));
+		clock.set("2026-12-13T02:00:00Z");
+		store().record(PLAYER, snapshot(1000, 60_000L, 12));
+
+		// The update at 22:00, and no more XP that evening.
+		MovableClock newYork = new MovableClock("2026-12-13T03:00:00Z", ZoneId.of("America/New_York"));
+		LocalDate twelfth = LocalDate.parse("2026-12-12");
+		SnapshotStore store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork);
+		assertEquals(Long.valueOf(10_000L), day(store, twelfth, 0).get(HiscoreSkill.ATTACK));
+		assertEquals(Collections.singleton("2026-12-12"), rowsOnDisk().keySet());
+
+		newYork.set("2026-12-13T15:00:00Z");
+		store = new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork);
+		LocalDate thirteenth = LocalDate.parse("2026-12-13");
+		assertEquals(Collections.emptyMap(), day(store, thirteenth, 0));
+		assertEquals(Long.valueOf(10_000L), day(store, thirteenth, 1).get(HiscoreSkill.ATTACK));
+		assertEquals(twelfth, store.since(PLAYER));
+	}
+
+	@Test
+	public void aStartOfTomorrowStaysOnTodayTheNextDay() throws IOException
+	{
+		clock.set("2026-12-13T02:00:00Z");
+		store().record(PLAYER, snapshot(1000, 50_000L, 12));
+
+		MovableClock newYork = new MovableClock("2026-12-13T03:00:00Z", ZoneId.of("America/New_York"));
+		assertEquals(LocalDate.parse("2026-12-12"), new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork).since(PLAYER));
+		newYork.set("2026-12-13T15:00:00Z");
+		assertEquals(LocalDate.parse("2026-12-12"), new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, newYork).since(PLAYER));
+	}
+
+	private Map<HiscoreSkill, Long> day(SnapshotStore store, LocalDate today, int back) throws IOException
+	{
+		return PlayerView.of(store, PLAYER, HiscoreEndpoint.NORMAL, PlayerView.Span.DAY, back, today).getGains();
+	}
+
+	private String onDisk() throws IOException
+	{
+		return new String(Files.readAllBytes(onlyFile().toPath()), StandardCharsets.UTF_8);
+	}
+
 	private SnapshotStore store()
 	{
 		return new SnapshotStore(Filepath.Unchecked.getRooted(dir.toPath()), gson, clock);
