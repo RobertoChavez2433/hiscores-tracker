@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -36,6 +37,11 @@ import net.runelite.client.util.Filepath;
  * stood at the last write, because only the newest rank is shown. A change of rank alone writes
  * nothing: the newest ranks are kept in memory until the next real change. Levels of skills are
  * not stored, because they follow from the XP.</p>
+ *
+ * <p>The file also keeps the start of the player: the UTC day and the full numbers of the first
+ * lookup ever recorded. A row of a day holds the numbers of the last lookup of that day, so without
+ * the start the gain of the first day would be lost. The start is written once and only moves
+ * when rows older than a year are folded, so that no period reaches back past the history kept.</p>
  *
  * <p>Only the newest numbers of each player stay in memory, so that a long roster costs little heap.
  * The rows are read from the file when a change is written. A write goes to a temporary file that
@@ -79,10 +85,15 @@ final class SnapshotStore
 
 		History history = read(file(key));
 		LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+		if (history.startDay == null)
+		{
+			history.startDay = today;
+			history.start = merged.withRanks(Collections.emptyMap());
+		}
 		Snapshot before = fold(history.rows.headMap(today, false));
 		history.rows.put(today, merged.changesFrom(before));
-		dropOlderThanOneYear(history.rows, today);
-		write(key, history.rows, merged);
+		dropOlderThanOneYear(history, today);
+		write(key, history, merged);
 		// Set after the write, so that a failed write is tried again by the next lookup.
 		newest.put(key, merged);
 		return true;
@@ -96,31 +107,59 @@ final class SnapshotStore
 	}
 
 	/**
-	 * The numbers of the player as they stood at the start of a UTC day: the fold of every row
-	 * before that day. A row of that day itself holds numbers from later in the day, so it is
-	 * never the baseline. The gain of a period is {@code latest(player).minus(asOf(player, start))}.
+	 * The numbers of the player as they stood at the start of a UTC day: the start on the start
+	 * day, else the fold of every row before that day. A row of that day itself holds numbers from
+	 * later in the day, so it is never the baseline. The gain of a period is
+	 * {@code latest(player).minus(asOf(player, first))}.
 	 *
-	 * @return null when the player has no row before that day
+	 * @return null when the player has no history, or the day is before its start
 	 */
 	@Nullable
 	synchronized Snapshot asOf(String player, LocalDate utcDay) throws IOException
 	{
-		Map<LocalDate, Snapshot> before = read(file(fileName(player))).rows.headMap(utcDay, false);
-		return before.isEmpty() ? null : fold(before);
+		History history = read(file(fileName(player)));
+		if (history.startDay == null || utcDay.isBefore(history.startDay))
+		{
+			return null;
+		}
+		return utcDay.equals(history.startDay) ? history.start : fold(history.rows.headMap(utcDay, false));
 	}
 
-	/** The file of a player as read: the changes of each day, with no ranks, and the fold of them with the ranks. */
+	/** The UTC day of the start of the player, from which every period counts, or null when it has no history. */
+	@Nullable
+	synchronized LocalDate since(String player) throws IOException
+	{
+		return read(file(fileName(player))).startDay;
+	}
+
+	/**
+	 * The file of a player as read: the start, the changes of each day, with no ranks, and the fold
+	 * of them with the ranks.
+	 */
 	private static final class History
 	{
+		@Nullable
+		private LocalDate startDay;
+		private Snapshot start = Snapshot.EMPTY;
 		private final TreeMap<LocalDate, Snapshot> rows = new TreeMap<>();
 		private Snapshot latest = Snapshot.EMPTY;
 	}
 
-	/** The file of a player: the rank of each entry at the last write, and the changes of each UTC day. */
+	/**
+	 * The file of a player: the start, the rank of each entry at the last write, and the changes of
+	 * each UTC day. A file written before the start was kept has none, and its first row is its start.
+	 */
 	private static final class Stored
 	{
+		private StoredStart start;
 		private Map<String, Integer> ranks;
 		private Map<String, Map<String, JsonElement>> days;
+	}
+
+	private static final class StoredStart
+	{
+		private String day;
+		private Map<String, JsonElement> numbers;
 	}
 
 	/** Deletes the file of the player, and anything moved aside for it. */
@@ -134,17 +173,23 @@ final class SnapshotStore
 
 	/**
 	 * Rows from before one year ago fold into one row, on the last of their days. It holds the
-	 * numbers as they stood when the year began, so the gain of a full year can still be read.
+	 * numbers as they stood when the year began, so the gain of a full year can still be read. The
+	 * folded row becomes the start, because the history before it is gone.
 	 */
-	private static void dropOlderThanOneYear(TreeMap<LocalDate, Snapshot> rows, LocalDate today)
+	private static void dropOlderThanOneYear(History history, LocalDate today)
 	{
-		NavigableMap<LocalDate, Snapshot> old = rows.headMap(today.minusYears(1), false);
+		NavigableMap<LocalDate, Snapshot> old = history.rows.headMap(today.minusYears(1), false);
 		if (old.size() > 1)
 		{
 			LocalDate last = old.lastKey();
 			Snapshot folded = fold(old);
 			old.clear();
-			rows.put(last, folded);
+			history.rows.put(last, folded);
+			if (last.isAfter(history.startDay))
+			{
+				history.startDay = last;
+				history.start = folded;
+			}
 		}
 	}
 
@@ -206,13 +251,26 @@ final class SnapshotStore
 				});
 			}
 			history.latest = fold(history.rows).withRanks(ranks);
+			if (stored.start != null && stored.start.day != null && stored.start.numbers != null)
+			{
+				history.startDay = LocalDate.parse(stored.start.day);
+				history.start = fromRow(stored.start.numbers);
+			}
+			else if (!history.rows.isEmpty())
+			{
+				history.startDay = history.rows.firstKey();
+				history.start = history.rows.firstEntry().getValue();
+			}
 		}
 		return history;
 	}
 
-	private void write(String key, TreeMap<LocalDate, Snapshot> rows, Snapshot latest) throws IOException
+	private void write(String key, History history, Snapshot latest) throws IOException
 	{
 		Stored stored = new Stored();
+		stored.start = new StoredStart();
+		stored.start.day = history.startDay.toString();
+		stored.start.numbers = toRow(history.start);
 		stored.ranks = new LinkedHashMap<>();
 		latest.entries().forEach((skill, entry) ->
 		{
@@ -222,7 +280,7 @@ final class SnapshotStore
 			}
 		});
 		stored.days = new LinkedHashMap<>();
-		rows.forEach((day, changes) -> stored.days.put(day.toString(), toRow(changes)));
+		history.rows.forEach((day, changes) -> stored.days.put(day.toString(), toRow(changes)));
 
 		dir.createDirectories();
 		Filepath target = file(key);

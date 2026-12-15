@@ -17,8 +17,8 @@ import net.runelite.client.hiscore.HiscoreSkill;
  * What the panel shows for one player and one period.
  *
  * <p>A period is a run of UTC days that ends today, or a whole number of periods before today. Its
- * gain is the numbers at its end minus the numbers at the start of its first day. A period with no
- * row before its first day has no gain, because its start is not known.</p>
+ * gain is the numbers at its end minus the numbers at the start of its first day, or at the start
+ * of the player when the period holds it.</p>
  */
 @Value
 class PlayerView
@@ -57,21 +57,17 @@ class PlayerView
 	int back;
 	LocalDate first;
 	LocalDate last;
+	/** Whether the period before this one ends on or after the start of the player, so that it can be shown. */
+	boolean earlier;
 	/** The newest numbers, with the newest ranks. Empty when the player has never been looked up. */
 	Snapshot latest;
-	/** The numbers at the start of the first day, with no ranks. Null when no row is older than the period. */
+	/** The numbers at the start of the first day, or the start of the player, with no ranks. Null with no history. */
 	@Nullable
 	Snapshot start;
 	/** The numbers at the end of the last day. The newest numbers for the period that ends today. */
 	Snapshot end;
 	/** The gain of each entry in the period. Only entries that changed are in it. */
 	Map<HiscoreSkill, Long> gains;
-
-	/** Whether a row is older than the period, so that an earlier period can show a gain. */
-	boolean isEarlier()
-	{
-		return start != null;
-	}
 
 	/**
 	 * The entries that changed in the period, the overall entry left out: the skills, the bosses,
@@ -113,11 +109,12 @@ class PlayerView
 	{
 		LocalDate last = period.last(today, back);
 		LocalDate first = period.first(last);
+		LocalDate since = store.since(name);
 		Snapshot latest = store.latest(name);
-		Snapshot start = store.asOf(name, first);
+		Snapshot start = since == null ? null : store.asOf(name, since.isAfter(first) ? since : first);
 		Snapshot end = back == 0 ? latest : store.asOf(name, last.plusDays(1));
 		end = end == null ? Snapshot.EMPTY : end;
-		return new PlayerView(name, type, period, back, first, last, latest == null ? Snapshot.EMPTY : latest, start, end,
-			start == null ? Collections.emptyMap() : end.minus(start));
+		return new PlayerView(name, type, period, back, first, last, since != null && since.isBefore(first),
+			latest == null ? Snapshot.EMPTY : latest, start, end, start == null ? Collections.emptyMap() : end.minus(start));
 	}
 }

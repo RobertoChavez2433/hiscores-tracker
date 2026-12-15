@@ -84,7 +84,9 @@ public class OldDataFileTest
 		OldDataFile.migrate(oldFile, storeDir, gson, settings);
 
 		SnapshotStore store = store();
-		assertNull(store.asOf("Test Player", LocalDate.parse("2026-11-01")));
+		assertNull(store.asOf("Test Player", LocalDate.parse("2026-10-31")));
+		assertEquals("the first day migrated is the start", LocalDate.parse("2026-11-01"), store.since("Test Player"));
+		assertEquals(20_001_000L, store.asOf("Test Player", LocalDate.parse("2026-11-01")).get(HiscoreSkill.ATTACK).getExperience());
 		assertEquals(20_001_000L, store.asOf("Test Player", LocalDate.parse("2026-11-02")).get(HiscoreSkill.ATTACK).getExperience());
 		assertEquals(20_001_000L, store.asOf("Test Player", LocalDate.parse("2026-11-03")).get(HiscoreSkill.ATTACK).getExperience());
 	}
