@@ -82,22 +82,27 @@ final class SnapshotStore
 		}
 
 		History history = read(key);
-		if (history.ahead)
-		{
-			// A file from the future is kept as it is, and the numbers stay in memory, until the clock is right.
-			log.warn("The history of {} has days after tomorrow, so the clock of this computer is wrong and nothing is written", key);
-			newest.put(key, merged);
-			return true;
-		}
 		LocalDate today = LocalDate.now(clock);
 		if (history.startDay == null)
 		{
 			history.startDay = today;
 			history.start = merged.withRanks(Collections.emptyMap());
 		}
-		Snapshot before = fold(history.rows.headMap(today, false));
-		history.rows.put(today, merged.changesFrom(before));
-		dropOlderThanOneYear(history, today);
+		if (history.rows.tailMap(today, false).isEmpty())
+		{
+			Snapshot before = fold(history.rows.headMap(today, false));
+			history.rows.put(today, merged.changesFrom(before));
+			dropOlderThanOneYear(history, today);
+		}
+		else
+		{
+			// Days after today: the clock is behind them, or ran ahead once. No day is written into
+			// the past, which would change the baseline of every day after it: the changes join the
+			// newest row, which comes before nothing, until today is that day again.
+			log.warn("The history of {} has days after today: the clock of this computer is or was wrong", key);
+			LocalDate newestDay = history.rows.lastKey();
+			history.rows.put(newestDay, history.rows.get(newestDay).updatedBy(merged.changesFrom(fold(history.rows))));
+		}
 		write(key, history, merged);
 		// Set after the write, so that a failed write is tried again by the next lookup.
 		newest.put(key, merged);
@@ -150,8 +155,6 @@ final class SnapshotStore
 		private Snapshot latest = Snapshot.EMPTY;
 		/** A row or the start was dated tomorrow, and is read as of today. */
 		private boolean moved;
-		/** A row or the start is dated after tomorrow: the clock is wrong, and nothing is written. */
-		private boolean ahead;
 	}
 
 	/**
@@ -187,6 +190,12 @@ final class SnapshotStore
 	 */
 	private static void dropOlderThanOneYear(History history, LocalDate today)
 	{
+		// After more than a year with no row, the clock may have jumped ahead: nothing folds this time.
+		LocalDate previous = history.rows.lowerKey(today);
+		if (previous != null && previous.isBefore(today.minusYears(1)))
+		{
+			return;
+		}
 		NavigableMap<LocalDate, Snapshot> old = history.rows.headMap(today.minusYears(1), false);
 		if (old.size() > 1)
 		{
@@ -248,18 +257,26 @@ final class SnapshotStore
 			file.moveTo(aside, StandardCopyOption.REPLACE_EXISTING);
 			return new History();
 		}
-		if (history.moved && !history.ahead)
+		if (history.moved)
 		{
-			write(key, history, history.latest);
+			try
+			{
+				write(key, history, history.latest);
+			}
+			catch (IOException e)
+			{
+				// The file is still read right; it is written again at the next read or change.
+				log.warn("The history of {} could not be written with the days of this time zone", key, e);
+			}
 		}
 		return history;
 	}
 
 	/**
 	 * A row or a start dated tomorrow comes from a clock in another time zone, such as the UTC days
-	 * that earlier versions kept for a player west of UTC, and is read as of today. No time zone is
-	 * more than a day ahead, so a day after tomorrow means that the clock is wrong: such a file is
-	 * read as it is and never written, so that no history is lost when the clock is put right.
+	 * that earlier versions kept for a player west of UTC, and is read as of today. A day after
+	 * tomorrow means that the clock is behind, or ran ahead once: such a row is kept on its day, and
+	 * {@link #record} adds to it until that day comes.
 	 *
 	 * <p>A player east of UTC has the reverse: rows of the earlier versions dated yesterday in
 	 * UTC can hold lookups of this morning. They stay on yesterday, because a row does not keep the
@@ -270,10 +287,13 @@ final class SnapshotStore
 		History history = new History();
 		if (stored != null && stored.days != null)
 		{
+			// A day after tomorrow means the clock is behind: then tomorrow is a real day, and stays.
+			boolean behind = stored.days.keySet().stream().anyMatch(day -> LocalDate.parse(day).isAfter(today.plusDays(1)));
+			LocalDate moveTo = behind ? null : today;
 			stored.days.forEach((day, row) ->
 			{
 				LocalDate date = LocalDate.parse(day);
-				history.rows.merge(on(history, date, today), fromRow(row), Snapshot::updatedBy);
+				history.rows.merge(on(history, date, moveTo), fromRow(row), Snapshot::updatedBy);
 			});
 			Map<HiscoreSkill, Integer> ranks = new EnumMap<>(HiscoreSkill.class);
 			if (stored.ranks != null)
@@ -300,23 +320,19 @@ final class SnapshotStore
 			}
 			if (history.startDay != null)
 			{
-				history.startDay = on(history, history.startDay, today);
+				history.startDay = on(history, history.startDay, moveTo);
 			}
 		}
 		return history;
 	}
 
-	/** The day as read: tomorrow is today, and a later day is kept, with a note of what was seen. */
-	private static LocalDate on(History history, LocalDate date, LocalDate today)
+	/** The day as read: tomorrow is today, unless today is null, and every other day is kept. */
+	private static LocalDate on(History history, LocalDate date, @Nullable LocalDate today)
 	{
-		if (date.equals(today.plusDays(1)))
+		if (today != null && date.equals(today.plusDays(1)))
 		{
 			history.moved = true;
 			return today;
-		}
-		if (date.isAfter(today))
-		{
-			history.ahead = true;
 		}
 		return date;
 	}
