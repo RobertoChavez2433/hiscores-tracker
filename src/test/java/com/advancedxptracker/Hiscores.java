@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import net.runelite.client.hiscore.HiscoreClient;
 import net.runelite.client.hiscore.HiscoreEndpoint;
 import okhttp3.MediaType;
@@ -32,6 +33,8 @@ final class Hiscores
 	/** For each name, how many lookups in a row get a 502 before it is answered. */
 	final Map<String, Integer> failures = new HashMap<>();
 	final Map<String, String> answers = new HashMap<>();
+	/** Answers that a test makes at the time of the lookup, as the JSON of the hiscores. They come before the files. */
+	final Map<String, Supplier<String>> made = new HashMap<>();
 	final ManualScheduler scheduler;
 	Duration delay = Duration.ZERO;
 
@@ -71,6 +74,10 @@ final class Hiscores
 		{
 			failures.put(player, failing - 1);
 			return response.code(502).message("Bad Gateway").body(ResponseBody.create(null, "")).build();
+		}
+		if (made.containsKey(player))
+		{
+			return response.code(200).message("OK").body(ResponseBody.create(MediaType.get("application/json"), made.get(player).get())).build();
 		}
 		if (file == null)
 		{

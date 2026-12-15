@@ -4,10 +4,8 @@ import com.google.gson.Gson;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.FontMetrics;
-import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.event.MouseEvent;
-import java.awt.image.BufferedImage;
 import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -23,9 +21,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
-import javax.swing.AbstractButton;
 import javax.swing.CellRendererPane;
-import javax.swing.ImageIcon;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -36,7 +32,6 @@ import net.runelite.client.hiscore.HiscoreEndpoint;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 import net.runelite.client.hiscore.Skill;
-import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.ui.components.IconTextField;
 import net.runelite.client.ui.components.materialtabs.MaterialTab;
 import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
@@ -47,6 +42,16 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import static com.advancedxptracker.Panels.GREY_SQUARES;
+import static com.advancedxptracker.Panels.all;
+import static com.advancedxptracker.Panels.button;
+import static com.advancedxptracker.Panels.click;
+import static com.advancedxptracker.Panels.paint;
+import static com.advancedxptracker.Panels.range;
+import static com.advancedxptracker.Panels.reading;
+import static com.advancedxptracker.Panels.settle;
+import static com.advancedxptracker.Panels.text;
+import static com.advancedxptracker.Panels.texts;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -57,10 +62,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class TrackerPanelTest
 {
-	private static final int WIDTH = PluginPanel.PANEL_WIDTH + PluginPanel.SCROLLBAR_WIDTH;
 	private static final LocalDate TODAY = LocalDate.parse("2026-12-12");
-	private static final TrackerPanel.Icons GREY_SQUARES = (skill, label) ->
-		label.setIcon(new ImageIcon(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB)));
 
 	@Rule
 	public TemporaryFolder folder = new TemporaryFolder();
@@ -597,28 +599,6 @@ public class TrackerPanelTest
 		return new Snapshot(entries);
 	}
 
-	/** Lays the panel out at the width of the side panel and tall enough for all of it, then paints it. */
-	private static void paint(TrackerPanel panel)
-	{
-		panel.setSize(WIDTH, panel.getPreferredSize().height);
-		layout(panel);
-		Graphics2D graphics = new BufferedImage(panel.getWidth(), panel.getHeight(), BufferedImage.TYPE_INT_RGB).createGraphics();
-		panel.printAll(graphics);
-		graphics.dispose();
-	}
-
-	private static void layout(Component component)
-	{
-		if (component instanceof Container)
-		{
-			((Container) component).doLayout();
-			for (Component child : ((Container) component).getComponents())
-			{
-				layout(child);
-			}
-		}
-	}
-
 	/** Each text that is wider than the place that it has. */
 	private static List<String> cutOff(TrackerPanel panel)
 	{
@@ -639,41 +619,9 @@ public class TrackerPanelTest
 		return cut;
 	}
 
-	/** The component and all that it holds, without what is hidden. */
-	private static List<Component> all(Component component)
-	{
-		List<Component> all = new ArrayList<>();
-		if (!component.isVisible())
-		{
-			return all;
-		}
-		all.add(component);
-		if (component instanceof Container)
-		{
-			for (Component child : ((Container) component).getComponents())
-			{
-				all.addAll(all(child));
-			}
-		}
-		return all;
-	}
-
 	private static List<JLabel> labels(TrackerPanel panel)
 	{
 		return all(panel).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast).collect(Collectors.toList());
-	}
-
-	@Nullable
-	private static String text(Component component)
-	{
-		return component instanceof JLabel ? ((JLabel) component).getText()
-			: component instanceof AbstractButton ? ((AbstractButton) component).getText() : null;
-	}
-
-	/** The texts of the labels and buttons, in the order of the panel. */
-	private static List<String> texts(TrackerPanel panel)
-	{
-		return all(panel).stream().map(TrackerPanelTest::text).filter(text -> text != null && !text.isEmpty()).collect(Collectors.toList());
 	}
 
 	/** The cells of one number column: their digits start on one edge, and the widest ends at the right of the column. */
@@ -703,12 +651,6 @@ public class TrackerPanelTest
 		return labels(panel).stream().filter(label -> y(panel, label) > top && y(panel, label) < bottom).collect(Collectors.toList());
 	}
 
-	private static Component reading(TrackerPanel panel, String text)
-	{
-		return all(panel).stream().filter(component -> text.equals(text(component))).findFirst()
-			.orElseThrow(() -> new AssertionError("nothing reads " + text));
-	}
-
 	private static List<JLabel> filter(List<JLabel> labels, String pattern)
 	{
 		return labels.stream().filter(label -> label.getText().matches(pattern)).collect(Collectors.toList());
@@ -733,11 +675,6 @@ public class TrackerPanelTest
 	private static void assertSequence(List<String> texts, String... sequence)
 	{
 		assertTrue(texts + " holds " + Arrays.toString(sequence), Collections.indexOfSubList(texts, Arrays.asList(sequence)) >= 0);
-	}
-
-	private static String range(TrackerPanel panel)
-	{
-		return texts(panel).stream().filter(text -> text.equals("Today") || text.contains(" – ")).findFirst().orElse(null);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -772,24 +709,4 @@ public class TrackerPanelTest
 		settle();
 	}
 
-	private static AbstractButton button(TrackerPanel panel, String text)
-	{
-		return (AbstractButton) reading(panel, text);
-	}
-
-	private static void click(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException
-	{
-		button(panel, text).doClick();
-		settle();
-	}
-
-	/**
-	 * Waits for what the panel handed to the client thread: a notice of the tracker, then the view
-	 * that its load posts in a second turn.
-	 */
-	private static void settle() throws InterruptedException, InvocationTargetException
-	{
-		SwingUtilities.invokeAndWait(() -> { });
-		SwingUtilities.invokeAndWait(() -> { });
-	}
 }
