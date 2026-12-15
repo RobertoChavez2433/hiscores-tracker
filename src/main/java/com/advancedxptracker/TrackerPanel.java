@@ -412,7 +412,10 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			// The roster does not change, so it is shown at once.
 			added = null;
-			picker.setSelectedItem(name);
+			if (!name.equals(picker.getSelectedItem()))
+			{
+				picker.setSelectedItem(name);
+			}
 		}
 		else
 		{
@@ -1378,6 +1381,14 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			shortGain = shortPlus.isEmpty() ? "" : shortPlus + " xp";
 			gain.setText(fullGain);
 			xp.setText(fullXp);
+			// The exact numbers, also for a row that shows them short.
+			Skill now = view.getLatest().get(skill);
+			Long gained = view.getGains().get(skill);
+			String period = title(view).toLowerCase(Locale.ROOT);
+			setToolTipText(entry == null ? "<html>" + skill.getName() + "<br>Not ranked</html>"
+				: "<html>" + skill.getName() + "<br>Level " + entry.getLevel() + " · " + full(entry.getExperience()) + " XP"
+				+ (now != null && now.getRank() > 0 ? "<br>Rank #" + full(now.getRank()) : "")
+				+ "<br>" + (gained != null && gained > 0 ? "+" + full(gained) + " XP " + period : "No gain " + period) + "</html>");
 		}
 
 		/** The numbers are in full when they leave the level, the new level and the whole name room. */

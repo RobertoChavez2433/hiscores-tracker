@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
@@ -189,6 +190,20 @@ public class TrackerPanelTest
 			assertEquals(state.name(), Collections.emptyList(),
 				cutOff(panel).stream().filter(cut -> cut.matches("[+-]?[0-9][0-9.,kMB]*( xp| XP)? needs.*")).collect(Collectors.toList()));
 		}
+	}
+
+	@Test
+	public void aSkillTellsItsExactNumbersInATooltipAlsoWhenTheyAreShort() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.BIG_YEAR));
+		paint(panel);
+
+		assertTrue(texts(panel).contains("99.9M xp"));
+		List<String> tips = all(panel).stream().map(component -> component instanceof JComponent ? ((JComponent) component).getToolTipText() : null)
+			.filter(Objects::nonNull).collect(Collectors.toList());
+		assertTrue(tips.toString(), tips.contains("<html>Woodcutting<br>Level 99 · 99,999,999 XP<br>Rank #9<br>+60,000,000 XP this week</html>"));
+		assertTrue(tips.toString(), tips.contains("<html>Defence<br>Level 99 · 13,109,153 XP<br>Rank #19,919<br>No gain this week</html>"));
 	}
 
 	@Test
