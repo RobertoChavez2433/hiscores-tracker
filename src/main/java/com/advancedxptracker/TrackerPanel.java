@@ -470,8 +470,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		});
 	}
 
-	/** The period buttons and the arrows, for a view of the period. */
-	private void period(PlayerView view, boolean earlier)
+	/** The period buttons, the days shown from the given first day, and the arrows, for a view of the period. */
+	private void period(PlayerView view, LocalDate first, boolean earlier)
 	{
 		periods.forEach((period, button) ->
 		{
@@ -479,7 +479,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			button.setBackground(on ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_HOVER_COLOR);
 			button.setForeground(on ? ColorScheme.DARKER_GRAY_COLOR : Color.WHITE);
 		});
-		range.setText(range(view));
+		range.setText(range(view, first));
 		previous.setEnabled(earlier);
 		next.setEnabled(view.getBack() > 0);
 	}
@@ -488,7 +488,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	{
 		shown = view;
 		subtitle();
-		period(view, view.isEarlier());
+		period(view, view.getFirst(), view.isEarlier());
 		summarize(view);
 
 		List<JLabel> column = new ArrayList<>();
@@ -658,9 +658,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return row;
 	}
 
-	private static String range(PlayerView view)
+	private static String range(PlayerView view, LocalDate first)
 	{
-		LocalDate first = view.getFirst();
 		LocalDate last = view.getLast();
 		if (first.equals(last))
 		{
@@ -673,11 +672,15 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return (first.getMonth() == last.getMonth() ? String.valueOf(first.getDayOfMonth()) : DAY.format(first)) + " – " + DAY.format(last);
 	}
 
-	/** Each member with what they gained in the period, then what the group gained together. */
+	/**
+	 * Each member with what they gained in the period, then what the group gained together. The
+	 * period starts at the earliest start of the members.
+	 */
 	private void showGroup(List<PlayerView> views)
 	{
 		PlayerView first = views.get(0);
-		period(first, views.stream().anyMatch(PlayerView::isEarlier));
+		period(first, views.stream().map(PlayerView::getFirst).min(Comparator.naturalOrder()).orElseThrow(),
+			views.stream().anyMatch(PlayerView::isEarlier));
 		String title = title(first);
 		groupFold.setText((memberRows.isVisible() ? "▾ " : "▸ ") + title);
 
@@ -761,7 +764,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		String lower = title.toLowerCase(Locale.ROOT);
 		JLabel detail = small(ColorScheme.LIGHT_GRAY_COLOR);
-		detail.setText(!view.isEarlier() ? "No history before " + lower : parts.isEmpty() ? "No gains " + lower : String.join(" · ", parts));
+		detail.setText(parts.isEmpty() ? "No gains " + lower : String.join(" · ", parts));
 
 		JPanel top = line();
 		top.add(name, BorderLayout.CENTER);
@@ -1239,7 +1242,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		Long gain = view.getGains().get(skill);
 		String period = title(view).toLowerCase(Locale.ROOT);
 		return "<html>" + skill.getName() + "<br>Rank #" + full(entry.getRank()) + "<br>" + full(entry.getLevel()) + " " + unit + "<br>"
-			+ (gain != null && gain > 0 ? "+" + full(gain) + " " + period : view.isEarlier() ? "No gain " + period : "No history before " + period)
+			+ (gain != null && gain > 0 ? "+" + full(gain) + " " + period : "No gain " + period)
 			+ "</html>";
 	}
 

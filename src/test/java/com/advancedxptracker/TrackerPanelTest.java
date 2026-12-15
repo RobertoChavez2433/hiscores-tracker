@@ -293,19 +293,24 @@ public class TrackerPanelTest
 		assertTrue(texts(panel).contains("▾ Today"));
 
 		click(panel, "Week");
-		assertEquals("6 – 12 Dec", range(panel));
+		assertEquals("week from Monday", "7 – 12 Dec", range(panel));
 		assertFalse(button(panel, "›").isEnabled());
 
 		click(panel, "‹");
-		assertEquals("29 Nov – 5 Dec", range(panel));
+		assertEquals("30 Nov – 6 Dec", range(panel));
 		assertTrue(texts(panel).contains("▾ That week"));
 		assertTrue(button(panel, "›").isEnabled());
 		assertFalse("no gain in that week", texts(panel).contains("+5,000"));
 
 		click(panel, "Month");
-		assertEquals("13 Nov – 12 Dec", range(panel));
+		assertEquals("1 – 12 Dec", range(panel));
+		click(panel, "‹");
+		assertEquals("November, from the start on the 1st", "1 – 30 Nov", range(panel));
+		assertFalse("no month before the start", button(panel, "‹").isEnabled());
 		click(panel, "Year");
-		assertEquals("13 Dec 2025 – 12 Dec 2026", range(panel));
+		assertEquals("the year from the start", "1 Nov – 12 Dec", range(panel));
+		assertTrue(texts(panel).contains("+5,000 XP"));
+		assertFalse(button(panel, "‹").isEnabled());
 	}
 
 	@Test
@@ -327,7 +332,7 @@ public class TrackerPanelTest
 		settle();
 
 		assertEquals("Tin Whistle", picker(panel).getSelectedItem());
-		assertEquals("29 Nov – 5 Dec", range(panel));
+		assertEquals("30 Nov – 6 Dec", range(panel));
 	}
 
 	@Test
