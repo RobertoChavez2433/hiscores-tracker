@@ -3,7 +3,6 @@ package com.advancedxptracker;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonParseException;
 import com.google.gson.JsonPrimitive;
 import java.io.IOException;
 import java.io.Reader;
@@ -216,25 +215,28 @@ final class SnapshotStore
 
 	private History read(Filepath file) throws IOException
 	{
-		History history = new History();
 		if (!file.exists())
 		{
-			return history;
+			return new History();
 		}
 
-		Stored stored;
 		try (Reader reader = file.openBufferedReader())
 		{
-			stored = gson.fromJson(reader, Stored.class);
+			return history(gson.fromJson(reader, Stored.class));
 		}
-		catch (JsonParseException e)
+		// Not JSON, or JSON with a day or a number that cannot be read.
+		catch (RuntimeException e)
 		{
 			Filepath aside = aside(file);
 			log.warn("Unreadable history file {}, moved to {}", file, aside, e);
 			file.moveTo(aside, StandardCopyOption.REPLACE_EXISTING);
-			return history;
+			return new History();
 		}
+	}
 
+	private static History history(@Nullable Stored stored)
+	{
+		History history = new History();
 		if (stored != null && stored.days != null)
 		{
 			stored.days.forEach((day, row) -> history.rows.put(LocalDate.parse(day), fromRow(row)));
