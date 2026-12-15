@@ -683,7 +683,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		else
 		{
 			gain.setText(signed(value, TrackerPanel::brief));
-			detail.setText(brief(end.getLevel()) + " " + unit(skill));
+			detail.setText(brief(end.getLevel()) + " " + (end.getLevel() == 1 && skill.getType() == HiscoreSkillType.BOSS ? "kill" : unit(skill)));
 		}
 
 		JPanel row = row(icon(skill, BIG_ICON));
@@ -816,7 +816,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			gain.setText(signed(sums.get(skill), TrackerPanel::brief));
 			JLabel detail = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
-			detail.setText(unit(skill) + " · most " + top.get(skill).getName());
+			// The column title says that the name is the top member, so the row has room for it.
+			detail.setText(unit(skill) + " · " + top.get(skill).getName());
 			JPanel row = row(icon(skill, BIG_ICON));
 			row.setToolTipText(skill.getName());
 			JPanel numbers = line();
@@ -1130,10 +1131,11 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			button.setFocusable(false);
 			buttons.add(button);
 		}
-		JPanel confirm = new JPanel(new BorderLayout(4, 0));
+		// The question on its own line, so that a long name is not cut, and the buttons under it.
+		JPanel confirm = new JPanel(new BorderLayout(0, 4));
 		confirm.setOpaque(false);
-		confirm.add(removeQuestion, BorderLayout.CENTER);
-		confirm.add(buttons, BorderLayout.EAST);
+		confirm.add(removeQuestion, BorderLayout.NORTH);
+		confirm.add(buttons, BorderLayout.SOUTH);
 		return confirm;
 	}
 
@@ -1173,7 +1175,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private void card()
 	{
 		String name = search.getText().trim();
-		typeRow.setVisible(!name.isEmpty() && !groupTab);
+		// Hidden while the name shows an error, until it is typed again.
+		typeRow.setVisible(!name.isEmpty() && !groupTab && error == null);
 		String key = key(name);
 		String tracked = key == null ? null
 			: roster.keySet().stream().filter(each -> key.equals(key(each))).findFirst().orElse(null);
@@ -1219,6 +1222,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			error = "\"" + name + "\" is not a player name";
 			search.setIcon(IconTextField.Icon.ERROR);
+			typeRow.setVisible(false);
 			subtitle();
 		}
 	}

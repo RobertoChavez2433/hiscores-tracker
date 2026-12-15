@@ -207,6 +207,20 @@ public class TrackerPanelTest
 	}
 
 	@Test
+	public void theRemoveQuestionShowsTheWholeNameOfALongName() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Pimp Brisket", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		click(panel, "−");
+		paint(panel);
+
+		assertTrue(texts(panel).contains("Remove Pimp Brisket and its history?"));
+		assertEquals(Collections.emptyList(), cutOff(panel));
+	}
+
+	@Test
 	public void theTypeOfATrackedNameIsNotKeptForAnotherName() throws Exception
 	{
 		settings.values.put(Tracker.ROSTER_KEY + "Bob", "ULTIMATE_IRONMAN");
@@ -637,6 +651,7 @@ public class TrackerPanelTest
 		settle();
 
 		assertTrue(texts(panel).contains("\"not a name!!\" is not a player name"));
+		assertFalse(texts(panel).toString(), texts(panel).contains("Add not a name!! as"));
 		assertEquals(0, picker(panel).getItemCount());
 	}
 
@@ -720,7 +735,7 @@ public class TrackerPanelTest
 		click(panel, "Week");
 		List<String> texts = texts(panel);
 		assertSequence(texts, "▾ This week", "+6,000 XP", "B0aty", "+5,000 XP", "4 levels", "Framed", "+1,000 XP", "1 level");
-		assertSequence(texts, "▾ Group gains", "Gained · top member", "+6,000", "XP · most B0aty");
+		assertSequence(texts, "▾ Group gains", "Gained · top member", "+6,000", "XP · B0aty");
 		assertFalse("the search bar is on the Players tab", texts.contains("Total"));
 
 		Component row = reading(panel, "Framed").getParent().getParent().getParent();
@@ -760,7 +775,7 @@ public class TrackerPanelTest
 		settle();
 
 		assertSequence(texts(panel), "No XP gained", "B0aty", "No gains today", "Framed", "2 kills");
-		assertSequence(texts(panel), "▾ Group gains", "Gained · top member", "+2", "kills · most Framed");
+		assertSequence(texts(panel), "▾ Group gains", "Gained · top member", "+2", "kills · Framed");
 	}
 
 	/** A panel on the store and a new tracker, which builds its views with the executor. */
