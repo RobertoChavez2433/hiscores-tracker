@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
@@ -99,7 +100,9 @@ public class TrackerPanelTest
 
 	private enum State
 	{
-		SAMPLE, NO_GAIN, RECORD
+		SAMPLE, NO_GAIN, RECORD,
+		/** A year of a 200M skill and of skills from level 10 and 50 to 99. */
+		BIG_YEAR
 	}
 
 	@BeforeClass
@@ -123,20 +126,175 @@ public class TrackerPanelTest
 			panel.show(view(state));
 			paint(panel);
 
-			assertEquals(state.name(), Collections.emptyList(), cutOff(panel));
+			// With the largest numbers everywhere, the names after them end in an ellipsis, and no number is cut.
+			List<String> cut = cutOff(panel);
+			if (state == State.RECORD)
+			{
+				cut.removeIf(text -> !text.matches("[+-]?[0-9][0-9.,kMB]*( xp| XP)? needs.*"));
+			}
+			assertEquals(state.name(), Collections.emptyList(), cut);
 		}
 	}
 
 	@Test
-	public void eachSkillShowsItsLevelNameRankExactXpAndGain() throws Exception
+	public void eachSkillShowsItsLevelNameGainAndExactXpAndNoRank() throws Exception
 	{
 		TrackerPanel panel = panel();
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910 xp", "+722,400 xp", "90", "Prayer");
-		assertSequence(texts, "Attack", "#12,000", "13,401,234 xp", "99", "Defence");
+		assertSequence(texts, "98", "Ranged", "+722,400 xp", "12,632,910 xp", "88", "90", "Prayer", "+600,000 xp", "5,440,829 xp");
+		assertSequence(texts, "99", "Attack", "13,401,234 xp", "99", "Defence");
+		assertFalse(texts.toString(), texts.stream().anyMatch(text -> text.startsWith("#") && !text.startsWith("#45,000")));
 		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
+	}
+
+	@Test
+	public void aSkillOfAnEarlierPeriodShowsItsLevelsAndXpAtTheEndOfThatPeriod() throws Exception
+	{
+		Map<HiscoreSkill, Skill> now = new EnumMap<>(HiscoreSkill.class);
+		now.put(HiscoreSkill.PRAYER, skill(1000, 8_771_558));
+		Map<HiscoreSkill, Skill> then = new EnumMap<>(HiscoreSkill.class);
+		then.put(HiscoreSkill.PRAYER, skill(-1, 5_346_332));
+		Map<HiscoreSkill, Skill> before = new EnumMap<>(HiscoreSkill.class);
+		before.put(HiscoreSkill.PRAYER, skill(-1, 4_385_776));
+		Map<HiscoreSkill, Long> gains = Collections.singletonMap(HiscoreSkill.PRAYER, 960_556L);
+		TrackerPanel panel = panel();
+		panel.show(new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 1, TODAY.minusDays(13), TODAY.minusDays(7), true,
+			new Snapshot(now), new Snapshot(before), new Snapshot(then), new EnumMap<>(gains)));
+
+		List<String> skills = texts(panel).subList(texts(panel).indexOf("▾ Skills"), texts(panel).size());
+		assertSequence(skills, "88", "90", "Prayer", "+960,556 xp", "5,346,332 xp");
+		assertFalse(skills.toString(), skills.contains("95"));
+	}
+
+	@Test
+	public void everyNumberFitsInTheWidthOfThePanel() throws Exception
+	{
+		for (State state : State.values())
+		{
+			TrackerPanel panel = panel();
+			panel.show(view(state));
+			paint(panel);
+			javax.swing.JViewport viewport = (javax.swing.JViewport) all(panel).stream().filter(javax.swing.JViewport.class::isInstance).findFirst().orElseThrow();
+			int right = x(panel, viewport) + viewport.getWidth();
+			for (JLabel label : labels(panel))
+			{
+				if (label.getText() != null && label.getText().matches(".*[0-9].*") && SwingUtilities.isDescendingFrom(label, viewport))
+				{
+					assertTrue(state + ": " + label.getText() + " ends at " + (x(panel, label) + label.getWidth()) + " past " + right,
+						x(panel, label) + label.getWidth() <= right);
+				}
+			}
+			// A number is never cut; a long text after it, such as the name of a clue tier, may end in an ellipsis.
+			assertEquals(state.name(), Collections.emptyList(),
+				cutOff(panel).stream().filter(cut -> cut.matches("[+-]?[0-9][0-9.,kMB]*( xp| XP)? needs.*")).collect(Collectors.toList()));
+		}
+	}
+
+	@Test
+	public void aSkillTellsItsExactNumbersInATooltipAlsoWhenTheyAreShort() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.BIG_YEAR));
+		paint(panel);
+
+		assertTrue(texts(panel).contains("99.9M xp"));
+		List<String> tips = all(panel).stream().map(component -> component instanceof JComponent ? ((JComponent) component).getToolTipText() : null)
+			.filter(Objects::nonNull).collect(Collectors.toList());
+		assertTrue(tips.toString(), tips.contains("<html>Woodcutting<br>Level 99 · 99,999,999 XP<br>Rank #9<br>+60,000,000 XP this week</html>"));
+		assertTrue(tips.toString(), tips.contains("<html>Defence<br>Level 99 · 13,109,153 XP<br>Rank #19,919<br>No gain this week</html>"));
+	}
+
+	@Test
+	public void theRemoveQuestionShowsTheWholeNameOfALongName() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Pimp Brisket", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		click(panel, "−");
+		paint(panel);
+
+		assertTrue(texts(panel).contains("Remove Pimp Brisket and its history?"));
+		assertEquals(Collections.emptyList(), cutOff(panel));
+	}
+
+	@Test
+	public void theTypeOfATrackedNameIsNotKeptForAnotherName() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Bob", "ULTIMATE_IRONMAN");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+
+		type(panel, "Bob");
+		type(panel, "Bobby");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		assertEquals("NORMAL", settings.get(Tracker.ROSTER_KEY + "Bobby"));
+
+		type(panel, "Zed");
+		click(panel, "Ironman");
+		click(panel, "Cancel");
+		type(panel, "Amy");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		assertEquals("NORMAL", settings.get(Tracker.ROSTER_KEY + "Amy"));
+	}
+
+	@Test
+	public void saveWithTheSameTypeShowsThePlayer() throws Exception
+	{
+		for (String name : new String[]{"Alpha", "Framed", "Zulu"})
+		{
+			settings.values.put(Tracker.ROSTER_KEY + name, "NORMAL");
+		}
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		assertEquals("Alpha", picker(panel).getSelectedItem());
+
+		type(panel, "framed");
+		click(panel, "Save");
+		scheduler.runAll();
+		settle();
+		assertEquals("Framed", picker(panel).getSelectedItem());
+	}
+
+	@Test
+	public void aNameTypedBeforeTheRosterHasItBecomesASave() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		type(panel, "Zoe");
+		assertTrue(texts(panel).contains("Add Zoe as"));
+
+		SwingUtilities.invokeAndWait(() -> panel.players(Collections.singletonMap("Zoe", HiscoreEndpoint.IRONMAN)));
+		settle();
+		assertSequence(texts(panel), "Account type of Zoe", "Normal", "Ironman", "Hardcore", "Ultimate", "Also a hardcore who has died.", "Save");
+	}
+
+	@Test
+	public void theNewLevelsOfTheSummaryStartOnOneEdge() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		paint(panel);
+
+		List<JLabel> summary = between(panel, "6 – 12 Dec", "▾ Skills");
+		Set<Integer> starts = new HashSet<>();
+		for (JLabel label : summary)
+		{
+			if (label.getIcon() != null && label.getText().matches("[0-9]+"))
+			{
+				starts.add(x(panel, label) + label.getIcon().getIconWidth() + label.getIconTextGap());
+			}
+		}
+		assertEquals(starts.toString(), 1, starts.size());
 	}
 
 	@Test
@@ -150,7 +308,15 @@ public class TrackerPanelTest
 
 			assertColumn(state + " summary", panel, filter(between(panel, "6 – 12 Dec", "▾ Skills"), "\\+[0-9.,kMB]+"));
 			List<JLabel> skills = between(panel, "▾ Skills", "▾ Bosses");
-			assertColumn(state + " skills", panel, filter(skills, "[#+].*"));
+			// The gain and the total XP of each skill end on the right edge of the rows.
+			Set<Integer> ends = new HashSet<>();
+			for (JLabel cell : filter(skills, "[+0-9].* xp"))
+			{
+				Insets insets = cell.getInsets();
+				ends.add(x(panel, cell) + cell.getWidth() - insets.right);
+				assertEquals(state + " " + cell.getText(), javax.swing.SwingConstants.RIGHT, cell.getHorizontalAlignment());
+			}
+			assertEquals(state + " skills " + ends, 1, ends.size());
 			for (String[] section : new String[][]{{"▾ Clues", "▾ Activities"}, {"▾ Activities", null}})
 			{
 				List<JLabel> rows = between(panel, section[0], section[1]);
@@ -214,7 +380,7 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
+		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+600,000", "XP · lvl 88", "90", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
 		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
 		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+5", "604 Coll. log", "▾ Skills");
 
@@ -259,14 +425,14 @@ public class TrackerPanelTest
 		TrackerPanel panel = panel();
 		panel.show(view(State.SAMPLE));
 
-		button(panel, "▾ Skills").doClick();
-		button(panel, "▾ Activities").doClick();
-		assertSequence(texts(panel), "▸ Skills", "Level · XP · Rank", "▾ Bosses");
+		click(panel, "▾ Skills");
+		click(panel, "▾ Activities");
+		assertSequence(texts(panel), "▸ Skills", "Level · gained · XP", "▾ Bosses");
 		assertSequence(texts(panel), "▸ Activities", "Score · gained");
 		assertFalse(texts(panel).contains("LMS"));
 
-		button(panel, "▸ Skills").doClick();
-		assertSequence(texts(panel), "▾ Skills", "Level · XP · Rank", "99", "Attack");
+		click(panel, "▸ Skills");
+		assertSequence(texts(panel), "▾ Skills", "Level · gained · XP", "99", "Attack");
 	}
 
 	@Test
@@ -365,19 +531,114 @@ public class TrackerPanelTest
 		assertFalse(texts(panel).contains("Ironman"));
 
 		type(panel, "B0aty");
-		MaterialTab ironman = (MaterialTab) all(panel).stream()
-			.filter(component -> component instanceof MaterialTab && "Ironman".equals(((MaterialTab) component).getToolTipText()))
-			.findFirst().orElseThrow();
-		select(ironman);
-		enter(panel);
+		assertSequence(texts(panel), "Add B0aty as", "Normal", "Ironman", "Hardcore", "Ultimate", "Main hiscores. Also group ironmen.", "Add", "Cancel");
+		click(panel, "Ironman");
+		assertTrue(texts(panel).contains("Also a hardcore who has died."));
+		click(panel, "Add");
 		scheduler.runAll();
 		settle();
 
 		assertEquals(Collections.singletonList(HiscoreEndpoint.IRONMAN), hiscores.endpoints);
+		assertEquals("IRONMAN", settings.get(Tracker.ROSTER_KEY + "B0aty"));
 		assertEquals("B0aty", picker(panel).getSelectedItem());
 		assertEquals("", search(panel).getText());
+		assertFalse(texts(panel).contains("Ironman"));
 		assertTrue(texts(panel).toString(), texts(panel).stream().anyMatch(text -> text.startsWith("Total ")));
 		assertTrue(button(panel, "−").isEnabled());
+	}
+
+	@Test
+	public void enterInTheSearchBarAddsWithTheTypePicked() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		type(panel, "B0aty");
+		click(panel, "Ultimate");
+		enter(panel);
+		scheduler.runAll();
+		settle();
+
+		assertEquals(Collections.singletonList(HiscoreEndpoint.ULTIMATE_IRONMAN), hiscores.endpoints);
+	}
+
+	@Test
+	public void cancelAddsNothingAndHidesTheTypes() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		type(panel, "B0aty");
+		click(panel, "Cancel");
+		scheduler.runAll();
+		settle();
+
+		assertEquals("", search(panel).getText());
+		assertFalse(texts(panel).contains("Normal"));
+		assertTrue(hiscores.endpoints.isEmpty());
+		assertEquals(0, picker(panel).getItemCount());
+	}
+
+	@Test
+	public void aTrackedNameTypedShowsItsTypeAndSavesAnotherInItsPlace() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "HARDCORE_IRONMAN");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+
+		type(panel, "framed");
+		assertSequence(texts(panel), "Account type of Framed", "Normal", "Ironman", "Hardcore", "Ultimate", "Stops counting if they die.", "Save", "Cancel");
+		click(panel, "Ironman");
+		click(panel, "Save");
+		scheduler.runAll();
+		settle();
+
+		assertEquals(HiscoreEndpoint.IRONMAN, hiscores.endpoints.get(hiscores.endpoints.size() - 1));
+		assertEquals("IRONMAN", settings.get(Tracker.ROSTER_KEY + "Framed"));
+		assertEquals("Framed", picker(panel).getSelectedItem());
+		assertEquals(1, picker(panel).getItemCount());
+	}
+
+	/** Paints the panel with gains, a level-up and no gains, to {@code build/skills}. */
+	@Test
+	public void paintTheSkills() throws Exception
+	{
+		java.io.File dir = new java.io.File("build/skills");
+		assertTrue(dir.isDirectory() || dir.mkdirs());
+		for (State state : State.values())
+		{
+			TrackerPanel panel = panel();
+			panel.show(view(state));
+			javax.imageio.ImageIO.write(paint(panel), "png", new java.io.File(dir, state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+		}
+	}
+
+	/** Paints each step of adding a player, and of changing the type of one, to {@code build/add-player}. */
+	@Test
+	public void paintAddingAPlayer() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Framed", "NORMAL");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		java.io.File dir = new java.io.File("build/add-player");
+		assertTrue(dir.isDirectory() || dir.mkdirs());
+
+		shot(panel, dir, "1-panel");
+		type(panel, "B0aty");
+		shot(panel, dir, "2-typing-a-name");
+		click(panel, "Ironman");
+		shot(panel, dir, "3-ironman-picked");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		shot(panel, dir, "4-added");
+		type(panel, "framed");
+		shot(panel, dir, "5-typing-a-tracked-name");
+		assertEquals(Collections.emptyList(), cutOff(panel));
+	}
+
+	private static void shot(TrackerPanel panel, java.io.File dir, String name) throws Exception
+	{
+		java.awt.image.BufferedImage image = paint(panel);
+		javax.imageio.ImageIO.write(image.getSubimage(0, 0, image.getWidth(), Math.min(image.getHeight(), 460)), "png", new java.io.File(dir, name + ".png"));
 	}
 
 	@Test
@@ -390,6 +651,7 @@ public class TrackerPanelTest
 		settle();
 
 		assertTrue(texts(panel).contains("\"not a name!!\" is not a player name"));
+		assertFalse(texts(panel).toString(), texts(panel).contains("Add not a name!! as"));
 		assertEquals(0, picker(panel).getItemCount());
 	}
 
@@ -473,7 +735,7 @@ public class TrackerPanelTest
 		click(panel, "Week");
 		List<String> texts = texts(panel);
 		assertSequence(texts, "▾ This week", "+6,000 XP", "B0aty", "+5,000 XP", "4 levels", "Framed", "+1,000 XP", "1 level");
-		assertSequence(texts, "▾ Group gains", "Gained · top member", "+6,000", "XP · most B0aty");
+		assertSequence(texts, "▾ Group gains", "Gained · top member", "+6,000", "XP · B0aty");
 		assertFalse("the search bar is on the Players tab", texts.contains("Total"));
 
 		Component row = reading(panel, "Framed").getParent().getParent().getParent();
@@ -513,7 +775,7 @@ public class TrackerPanelTest
 		settle();
 
 		assertSequence(texts(panel), "No XP gained", "B0aty", "No gains today", "Framed", "2 kills");
-		assertSequence(texts(panel), "▾ Group gains", "Gained · top member", "+2", "kills · most Framed");
+		assertSequence(texts(panel), "▾ Group gains", "Gained · top member", "+2", "kills · Framed");
 	}
 
 	/** A panel on the store and a new tracker, which builds its views with the executor. */
@@ -584,10 +846,25 @@ public class TrackerPanelTest
 			entries.put(HiscoreSkill.COLOSSEUM_GLORY, new Skill(1000, 8_400, -1));
 			entries.put(HiscoreSkill.COLLECTIONS_LOGGED, new Skill(1000, 604, -1));
 		}
+		if (state == State.BIG_YEAR)
+		{
+			entries.put(HiscoreSkill.ATTACK, skill(1, 200_000_000));
+			entries.put(HiscoreSkill.WOODCUTTING, skill(9, 99_999_999));
+			entries.put(HiscoreSkill.CONSTRUCTION, skill(12_000, 13_034_431));
+			entries.put(HiscoreSkill.FIREMAKING, skill(13_000, 13_101_500));
+			gains.put(HiscoreSkill.ATTACK, 50_000_000L);
+			gains.put(HiscoreSkill.WOODCUTTING, 60_000_000L);
+			// From level 10, and from level 50.
+			gains.put(HiscoreSkill.CONSTRUCTION, 13_034_431L - 1_154L);
+			gains.put(HiscoreSkill.FIREMAKING, 13_101_500L - 101_333L);
+			gains.put(HiscoreSkill.OVERALL, gains.values().stream().mapToLong(Long::longValue).sum());
+		}
 		if (state == State.SAMPLE)
 		{
 			gains.put(HiscoreSkill.OVERALL, 1_284_300L);
 			gains.put(HiscoreSkill.RANGED, 722_400L);
+			// From level 88 to 90.
+			gains.put(HiscoreSkill.PRAYER, 600_000L);
 			gains.put(HiscoreSkill.HITPOINTS, 240_800L);
 			gains.put(HiscoreSkill.SLAYER, 188_300L);
 			gains.put(HiscoreSkill.HERBLORE, 91_600L);

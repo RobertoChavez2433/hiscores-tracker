@@ -29,6 +29,8 @@ final class Panels
 	/** Lays the panel out at the width of the side panel and tall enough for all of it, then paints it. */
 	static BufferedImage paint(TrackerPanel panel)
 	{
+		// With no window, validate does nothing, so a panel painted again is laid out again from scratch.
+		invalidate(panel);
 		panel.setSize(WIDTH, panel.getPreferredSize().height);
 		layout(panel);
 		BufferedImage image = new BufferedImage(panel.getWidth(), panel.getHeight(), BufferedImage.TYPE_INT_RGB);
@@ -36,6 +38,18 @@ final class Panels
 		panel.printAll(graphics);
 		graphics.dispose();
 		return image;
+	}
+
+	private static void invalidate(Component component)
+	{
+		component.invalidate();
+		if (component instanceof Container)
+		{
+			for (Component child : ((Container) component).getComponents())
+			{
+				invalidate(child);
+			}
+		}
 	}
 
 	private static void layout(Component component)
@@ -101,7 +115,8 @@ final class Panels
 
 	static void click(TrackerPanel panel, String text) throws InterruptedException, InvocationTargetException
 	{
-		button(panel, text).doClick();
+		AbstractButton button = button(panel, text);
+		SwingUtilities.invokeAndWait(button::doClick);
 		settle();
 	}
 

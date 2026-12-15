@@ -11,6 +11,7 @@ import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
@@ -34,6 +35,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
 import java.util.function.LongFunction;
 import javax.annotation.Nullable;
+import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.Icon;
 import javax.swing.ImageIcon;
@@ -44,7 +46,9 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.ListCellRenderer;
 import javax.swing.ScrollPaneConstants;
+import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
@@ -97,30 +101,58 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private static final int BIG_ICON = 20;
 	/** The account types that a player can be added with, with the icons of the Hiscore plugin of RuneLite. */
 	private static final Map<HiscoreEndpoint, ImageIcon> TYPES = new EnumMap<>(HiscoreEndpoint.class);
-	/** The arrow of a level gained. It is drawn because the arrow of the RuneScape font sits below the middle of the line. */
-	private static final Icon LEVEL_UP = new Icon()
+	/** The name of the player in the picker, larger than the rest of the panel. */
+	private static final Font NAME_FONT = FontManager.getRunescapeFont().deriveFont(20f);
+	/** The total level icon of the game, before the total level, XP and rank of the player. */
+	private static final ImageIcon TOTAL_LEVEL = new ImageIcon(ImageUtil.loadImageResource(TrackerPanel.class, "/skill_icons_small/overall.png"));
+	/** The name of each account type on its button. */
+	private static final Map<HiscoreEndpoint, String> TYPE_NAMES = new EnumMap<>(HiscoreEndpoint.class);
+	/** Which players each account type is for, under the buttons. */
+	private static final Map<HiscoreEndpoint, String> TYPE_HINTS = new EnumMap<>(HiscoreEndpoint.class);
+	/**
+	 * The content of the scroll pane, as wide as the side panel: the scroll pane has no horizontal
+	 * bar, so a wider content would be cut off at the edge.
+	 */
+	private static final class Fitted extends JPanel implements Scrollable
 	{
-		@Override
-		public void paintIcon(Component c, Graphics g, int x, int y)
+		Fitted()
 		{
-			g.setColor(GAIN);
-			g.drawLine(x, y + 3, x + 8, y + 3);
-			g.drawLine(x + 5, y, x + 8, y + 3);
-			g.drawLine(x + 5, y + 6, x + 8, y + 3);
+			super(new BorderLayout());
 		}
 
 		@Override
-		public int getIconWidth()
+		public Dimension getPreferredScrollableViewportSize()
 		{
-			return 9;
+			return getPreferredSize();
 		}
 
 		@Override
-		public int getIconHeight()
+		public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction)
 		{
-			return 7;
+			return 16;
 		}
-	};
+
+		@Override
+		public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction)
+		{
+			return visible.height;
+		}
+
+		@Override
+		public boolean getScrollableTracksViewportWidth()
+		{
+			return true;
+		}
+
+		@Override
+		public boolean getScrollableTracksViewportHeight()
+		{
+			return false;
+		}
+	}
+
+	/** The arrow of a level gained. It is drawn because the arrow of the RuneScape font sits below the middle of the line. */
+	private static final Icon LEVEL_UP = arrow(9);
 	/** Names that are too long for a row. Clue names are made from the tier. */
 	private static final Map<HiscoreSkill, String> SHORT_NAMES = new EnumMap<>(HiscoreSkill.class);
 
@@ -131,6 +163,15 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			TYPES.put(type, new ImageIcon(ImageUtil.loadImageResource(HiscorePlugin.class, type.name().toLowerCase(Locale.ROOT) + ".png")));
 		}
+		TYPE_NAMES.put(HiscoreEndpoint.NORMAL, "Normal");
+		TYPE_NAMES.put(HiscoreEndpoint.IRONMAN, "Ironman");
+		TYPE_NAMES.put(HiscoreEndpoint.HARDCORE_IRONMAN, "Hardcore");
+		TYPE_NAMES.put(HiscoreEndpoint.ULTIMATE_IRONMAN, "Ultimate");
+		// A group ironman is only on the main hiscores, and a hardcore who died is frozen on the hardcore ones.
+		TYPE_HINTS.put(HiscoreEndpoint.NORMAL, "Main hiscores. Also group ironmen.");
+		TYPE_HINTS.put(HiscoreEndpoint.IRONMAN, "Also a hardcore who has died.");
+		TYPE_HINTS.put(HiscoreEndpoint.HARDCORE_IRONMAN, "Stops counting if they die.");
+		TYPE_HINTS.put(HiscoreEndpoint.ULTIMATE_IRONMAN, "Ultimate ironman hiscores.");
 		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_HUNTER, "BH hunter");
 		SHORT_NAMES.put(HiscoreSkill.BOUNTY_HUNTER_ROGUE, "BH rogue");
 		SHORT_NAMES.put(HiscoreSkill.LAST_MAN_STANDING, "LMS");
@@ -151,21 +192,24 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private final MaterialTabGroup tabs = new MaterialTabGroup();
 	private final MaterialTab playersTab = new MaterialTab("Players", tabs, null);
 	private final IconTextField search = new IconTextField();
-	private final MaterialTabGroup typeTabs = new MaterialTabGroup();
+	private final JLabel addQuestion = small(ColorScheme.TEXT_COLOR);
+	private final Map<HiscoreEndpoint, JButton> typeButtons = new EnumMap<>(HiscoreEndpoint.class);
+	private final JLabel typeHint = small(ColorScheme.LIGHT_GRAY_COLOR);
+	private final JButton addButton = new JButton("Add");
 	private final JComboBox<String> picker = new JComboBox<>();
 	private final JButton remove = new JButton("−");
 	private final JLabel removeQuestion = small(ColorScheme.TEXT_COLOR);
 	private final JButton refresh = new JButton("↻");
-	private final JLabel subtitle = small(ColorScheme.LIGHT_GRAY_COLOR);
+	private final JLabel subtitle = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
 	private final Map<PlayerView.Span, JButton> periods = new EnumMap<>(PlayerView.Span.class);
 	private final JButton previous = new JButton("‹");
 	private final JButton next = new JButton("›");
 	private final JLabel range = new JLabel("", SwingConstants.CENTER);
 	private final JButton fold = foldButton();
-	private final JLabel total = small(GAIN);
+	private final JLabel total = label(FontManager.getRunescapeFont(), GAIN);
 	private final JPanel summary = rows();
 	private final JPanel body = new JPanel(new DynamicGridLayout(0, 1));
-	private final JPanel content = new JPanel(new BorderLayout());
+	private final JPanel content = new Fitted();
 	private final JScrollPane scroll;
 	/** The rows of the header, each with the gap above it, so that a hidden row leaves no gap. */
 	private final JPanel tabsRow;
@@ -175,7 +219,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private final JPanel removeRow;
 	private final JPanel subtitleRow;
 	private final JButton groupFold = foldButton();
-	private final JLabel groupTotal = small(GAIN);
+	private final JLabel groupTotal = label(FontManager.getRunescapeFont(), GAIN);
 	private final JPanel memberRows = rows();
 	private final JPanel groupGains = rows();
 	private final JPanel groupBody = new JPanel(new DynamicGridLayout(0, 1));
@@ -191,6 +235,10 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private boolean groupTab;
 	/** The account type that the search bar adds a player with. */
 	private HiscoreEndpoint type = HiscoreEndpoint.NORMAL;
+	/** The player that the name in the search bar is, so that a tracked player's type is picked once as it is typed. */
+	/** The tracked player that the name in the search bar is, as the roster writes it. */
+	@Nullable
+	private String typedTracked;
 	/** Why the name in the search bar was not added. */
 	@Nullable
 	private String error;
@@ -222,7 +270,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 
 		tabsRow = gap(tabs);
 		searchRow = gap(search);
-		typeRow = gap(typeTabs);
+		typeRow = gap(addCard());
 		pickRow = gap(pickRow());
 		removeRow = gap(removeConfirm());
 		subtitleRow = gap(subtitle);
@@ -271,7 +319,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		});
 		body.add(foldRow(fold, total));
 		body.add(summary);
-		body.add(section("Skills", "Level · XP · Rank", skillRows));
+		body.add(section("Skills", "Level · gained · XP", skillRows));
 		body.add(section("Bosses", "Kills · gained", bossGrid));
 		body.add(section("Clues", "Completed · gained", clueRows));
 		body.add(section("Activities", "Score · gained", activityRows));
@@ -360,7 +408,19 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	void add(String name, HiscoreEndpoint type)
 	{
 		tracker.add(name, type);
-		added = name;
+		if (type == roster.get(name) && roster.keySet().stream().anyMatch(name::equals))
+		{
+			// The roster does not change, so it is shown at once.
+			added = null;
+			if (!name.equals(picker.getSelectedItem()))
+			{
+				picker.setSelectedItem(name);
+			}
+		}
+		else
+		{
+			added = name;
+		}
 	}
 
 	void players(Map<String, HiscoreEndpoint> players)
@@ -383,6 +443,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		filling = false;
 		remove.setEnabled(!roster.isEmpty());
+		card();
 		removeRow.setVisible(false);
 		scroll.setVisible(!roster.isEmpty());
 		subtitle();
@@ -489,14 +550,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		period(view, view.getFirst(), view.isEarlier());
 		summarize(view);
 
-		List<JLabel> column = new ArrayList<>();
-		skills.forEach((skill, row) ->
-		{
-			row.show(view.getLatest().get(skill), view.getGains().get(skill));
-			column.add(row.rank);
-			column.add(row.gain);
-		});
-		column(column);
+		skills.forEach((skill, row) -> row.show(view, skill));
 		bosses.forEach((skill, cell) -> cell.show(view, skill));
 		for (Map<HiscoreSkill, ScoreRow> rows : Arrays.asList(clues, activities))
 		{
@@ -543,7 +597,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		else
 		{
 			Skill overall = shown.getLatest().get(HiscoreSkill.OVERALL);
-			subtitle.setIcon(TYPES.get(shown.getType()));
+			subtitle.setIcon(TOTAL_LEVEL);
 			subtitle.setToolTipText(shown.getType().getName());
 			subtitle.setText(overall == null ? "No hiscores yet"
 				: "Total " + full(overall.getLevel()) + " · " + brief(overall.getExperience()) + " XP"
@@ -561,7 +615,9 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		summary.removeAll();
 		if (!folded)
 		{
-			changes(summary, view.changed(), title, (skill, gain) -> change(view, skill, gain));
+			List<JLabel[]> levelUps = new ArrayList<>();
+			changes(summary, view.changed(), title, (skill, gain) -> change(view, skill, gain, levelUps));
+			lineUp(levelUps);
 		}
 	}
 
@@ -605,7 +661,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	 * level was gained. A boss shows the kills gained and the new total, and a clue tier or an
 	 * activity the score gained, the new total and its name.
 	 */
-	private JPanel change(PlayerView view, HiscoreSkill skill, JLabel gain)
+	private JPanel change(PlayerView view, HiscoreSkill skill, JLabel gain, List<JLabel[]> levelUps)
 	{
 		long value = view.getGains().get(skill);
 		Skill end = view.getEnd().get(skill);
@@ -621,24 +677,83 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			{
 				levelUp.setIcon(LEVEL_UP);
 				levelUp.setText(String.valueOf(end.getLevel()));
+				levelUps.add(new JLabel[]{detail, levelUp});
 			}
 		}
 		else
 		{
 			gain.setText(signed(value, TrackerPanel::brief));
-			detail.setText(brief(end.getLevel()) + " " + unit(skill));
+			detail.setText(brief(end.getLevel()) + " " + (end.getLevel() == 1 && skill.getType() == HiscoreSkillType.BOSS ? "kill" : unit(skill)));
 		}
 
 		JPanel row = row(icon(skill, BIG_ICON));
 		row.setToolTipText(skill.getName());
 		JPanel text = line();
-		text.add(detail, BorderLayout.WEST);
-		text.add(levelUp, BorderLayout.CENTER);
+		// With no level gained, the text takes the rest of the row and ends in an ellipsis when it is too long.
+		if (levelUp.getText().isEmpty())
+		{
+			text.add(detail, BorderLayout.CENTER);
+		}
+		else
+		{
+			text.add(detail, BorderLayout.WEST);
+			text.add(levelUp, BorderLayout.CENTER);
+		}
 		JPanel numbers = line();
 		numbers.add(gain, BorderLayout.WEST);
 		numbers.add(text, BorderLayout.CENTER);
 		row.add(numbers, BorderLayout.CENTER);
 		return row;
+	}
+
+	/**
+	 * The arrows of the levels gained grow, so that each new level starts where the others do,
+	 * after the longest of the levels before them.
+	 */
+	private static void lineUp(List<JLabel[]> levelUps)
+	{
+		int widest = 0;
+		for (JLabel[] pair : levelUps)
+		{
+			widest = Math.max(widest, width(pair[0]));
+		}
+		for (JLabel[] pair : levelUps)
+		{
+			pair[1].setIcon(arrow(LEVEL_UP.getIconWidth() + widest - width(pair[0])));
+		}
+	}
+
+	private static int width(JLabel label)
+	{
+		return label.getFontMetrics(label.getFont()).stringWidth(label.getText());
+	}
+
+	/** An arrow of the given width, its head on the right. */
+	private static Icon arrow(int width)
+	{
+		return new Icon()
+		{
+			@Override
+			public void paintIcon(Component c, Graphics g, int x, int y)
+			{
+				g.setColor(GAIN);
+				g.drawLine(x, y + 3, x + width - 1, y + 3);
+				g.drawLine(x + width - 4, y, x + width - 1, y + 3);
+				g.drawLine(x + width - 4, y + 6, x + width - 1, y + 3);
+			}
+
+			@Override
+			public int getIconWidth()
+			{
+				return width;
+			}
+
+			@Override
+			public int getIconHeight()
+			{
+				return 7;
+			}
+		};
 	}
 
 	private static JPanel row(JLabel first)
@@ -701,7 +816,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		{
 			gain.setText(signed(sums.get(skill), TrackerPanel::brief));
 			JLabel detail = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
-			detail.setText(unit(skill) + " · most " + top.get(skill).getName());
+			// The column title says that the name is the top member, so the row has room for it.
+			detail.setText(unit(skill) + " · " + top.get(skill).getName());
 			JPanel row = row(icon(skill, BIG_ICON));
 			row.setToolTipText(skill.getName());
 			JPanel numbers = line();
@@ -834,19 +950,6 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		placeholder(search, "Add a player");
 		header.add(searchRow);
 
-		typeTabs.setLayout(new GridLayout(1, 0, 2, 0));
-		TYPES.forEach((type, icon) ->
-		{
-			MaterialTab tab = new MaterialTab(icon, typeTabs, null);
-			tab.setToolTipText(type.getName());
-			tab.setOnSelectEvent(() ->
-			{
-				this.type = type;
-				return true;
-			});
-			typeTabs.addTab(tab);
-		});
-		typeTabs.select(typeTabs.getTab(0));
 		typeRow.setVisible(false);
 		header.add(typeRow);
 
@@ -905,6 +1008,15 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private JPanel pickRow()
 	{
 		picker.setFocusable(false);
+		picker.setFont(NAME_FONT);
+		// The list draws each name with its own renderer, so the renderer is given the font too.
+		ListCellRenderer<? super String> look = picker.getRenderer();
+		picker.setRenderer((list, value, index, selected, focused) ->
+		{
+			Component name = look.getListCellRendererComponent(list, value, index, selected, focused);
+			name.setFont(NAME_FONT);
+			return name;
+		});
 		picker.addActionListener(e ->
 		{
 			if (!filling)
@@ -938,6 +1050,65 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return row;
 	}
 
+	/**
+	 * What shows under the search bar while a name is typed: the account type to look the player up
+	 * with, what it is for, and the buttons that add the player or let it be. For a name that is
+	 * tracked, its type is picked, and the button saves the type picked in its place.
+	 */
+	private JPanel addCard()
+	{
+		JPanel grid = new JPanel(new GridLayout(2, 2, 2, 2));
+		grid.setOpaque(false);
+		TYPES.forEach((type, icon) ->
+		{
+			JButton button = new JButton(TYPE_NAMES.get(type), icon);
+			button.setFocusable(false);
+			button.setHorizontalAlignment(SwingConstants.LEFT);
+			button.setMargin(new Insets(3, 6, 3, 6));
+			button.setIconTextGap(6);
+			button.setToolTipText(type.getName());
+			button.addActionListener(e -> pick(type));
+			typeButtons.put(type, button);
+			grid.add(button);
+		});
+		pick(type);
+
+		addButton.setFocusable(false);
+		addButton.addActionListener(e -> addSearched());
+		JButton cancel = new JButton("Cancel");
+		cancel.setFocusable(false);
+		cancel.addActionListener(e ->
+		{
+			search.setText("");
+			pick(HiscoreEndpoint.NORMAL);
+		});
+		JPanel buttons = new JPanel(new GridLayout(1, 2, 2, 0));
+		buttons.setOpaque(false);
+		buttons.add(addButton);
+		buttons.add(cancel);
+
+		JPanel card = new JPanel(new DynamicGridLayout(0, 1, 0, 4));
+		card.setOpaque(false);
+		card.add(addQuestion);
+		card.add(grid);
+		card.add(typeHint);
+		card.add(buttons);
+		return card;
+	}
+
+	/** The account type that the search bar adds a player with, lit on its button. */
+	private void pick(HiscoreEndpoint type)
+	{
+		this.type = type;
+		typeButtons.forEach((each, button) ->
+		{
+			boolean on = each == type;
+			button.setBackground(on ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_HOVER_COLOR);
+			button.setForeground(on ? ColorScheme.DARKER_GRAY_COLOR : Color.WHITE);
+		});
+		typeHint.setText(TYPE_HINTS.get(type));
+	}
+
 	/** The question that the remove button asks, in place of a dialog. */
 	private JPanel removeConfirm()
 	{
@@ -960,10 +1131,11 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			button.setFocusable(false);
 			buttons.add(button);
 		}
-		JPanel confirm = new JPanel(new BorderLayout(4, 0));
+		// The question on its own line, so that a long name is not cut, and the buttons under it.
+		JPanel confirm = new JPanel(new BorderLayout(0, 4));
 		confirm.setOpaque(false);
-		confirm.add(removeQuestion, BorderLayout.CENTER);
-		confirm.add(buttons, BorderLayout.EAST);
+		confirm.add(removeQuestion, BorderLayout.NORTH);
+		confirm.add(buttons, BorderLayout.SOUTH);
 		return confirm;
 	}
 
@@ -986,14 +1158,49 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return true;
 	}
 
-	/** The account types show while a name is typed. */
+	/** The account types show while a name is typed, with the type of a tracked player picked. */
 	private void typed()
 	{
 		error = null;
 		search.setIcon(IconTextField.Icon.SEARCH);
-		typeRow.setVisible(!search.getText().trim().isEmpty());
+		card();
 		subtitle();
 		revalidate();
+	}
+
+	/**
+	 * The add card for the name in the search bar. When the name becomes a tracked player, its type
+	 * is picked; when it stops being one, Normal is.
+	 */
+	private void card()
+	{
+		String name = search.getText().trim();
+		// Hidden while the name shows an error, until it is typed again.
+		typeRow.setVisible(!name.isEmpty() && !groupTab && error == null);
+		String key = key(name);
+		String tracked = key == null ? null
+			: roster.keySet().stream().filter(each -> key.equals(key(each))).findFirst().orElse(null);
+		if (!Objects.equals(tracked, typedTracked))
+		{
+			pick(tracked != null ? roster.get(tracked) : HiscoreEndpoint.NORMAL);
+		}
+		typedTracked = tracked;
+		addQuestion.setText(tracked != null ? "Account type of " + tracked : "Add " + name + " as");
+		addButton.setText(tracked != null ? "Save" : "Add");
+	}
+
+	/** The key of the name, or null when it is not a player name. */
+	@Nullable
+	private static String key(String name)
+	{
+		try
+		{
+			return name.isEmpty() ? null : SnapshotStore.fileName(name);
+		}
+		catch (IllegalArgumentException e)
+		{
+			return null;
+		}
 	}
 
 	private void addSearched()
@@ -1005,13 +1212,17 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		}
 		try
 		{
-			add(name, type);
+			// A tracked player keeps the name as the roster writes it, whatever its case in the search bar.
+			add(typedTracked != null ? typedTracked : name, type);
 			search.setText("");
+			// The next name starts from Normal.
+			pick(HiscoreEndpoint.NORMAL);
 		}
 		catch (IllegalArgumentException e)
 		{
 			error = "\"" + name + "\" is not a player name";
 			search.setIcon(IconTextField.Icon.ERROR);
+			typeRow.setVisible(false);
 			subtitle();
 		}
 	}
@@ -1098,54 +1309,103 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		return rows;
 	}
 
+	/**
+	 * A skill: its icon, level and name on one line, with the new level after an arrow when the
+	 * period gained one. On the right, the XP gained in the period in green, over the total XP.
+	 */
 	private final class SkillRow extends JPanel
 	{
-		private final JLabel level = new JLabel();
-		private final JLabel name = new JLabel();
-		private final JLabel rank = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
-		private final JLabel xp = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
+		private final JLabel level = label(FontManager.getRunescapeFont(), Color.WHITE);
+		private final JLabel levelUp = label(FontManager.getRunescapeFont(), GAIN);
+		private final JLabel name = label(FontManager.getRunescapeFont(), Color.WHITE);
 		private final JLabel gain = label(FontManager.getRunescapeFont(), GAIN);
+		private final JLabel xp = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
+		/** The gap between the icon, the line and the numbers, and between the level and the name. */
+		private static final int GAP = 4;
+		private final JLabel icon;
+		private final JPanel line = new JPanel();
+		/** The gain and the XP in full, and short for a row whose full numbers would leave too little room for the name. */
+		private String fullGain = "";
+		private String fullXp = "";
+		private String shortGain = "";
+		private String shortXp = "";
 
 		SkillRow(HiscoreSkill skill)
 		{
-			super(new BorderLayout(6, 0));
+			super(new BorderLayout(GAP, 0));
 			setBackground(ColorScheme.DARKER_GRAY_COLOR);
 			setBorder(new EmptyBorder(3, 8, 3, 8));
 
-			add(icon(skill, BIG_ICON), BorderLayout.WEST);
+			icon = icon(skill, BIG_ICON);
+			add(icon, BorderLayout.WEST);
 
-			level.setFont(FontManager.getRunescapeFont());
-			level.setForeground(Color.WHITE);
 			FontMetrics metrics = level.getFontMetrics(level.getFont());
-			level.setPreferredSize(new Dimension(metrics.stringWidth("99"), metrics.getHeight()));
-			name.setForeground(Color.WHITE);
+			Dimension twoDigits = new Dimension(metrics.stringWidth("99"), metrics.getHeight());
+			level.setPreferredSize(twoDigits);
+			level.setMinimumSize(twoDigits);
+			level.setMaximumSize(twoDigits);
+			levelUp.setIconTextGap(2);
 			name.setText(skill.getName());
+			// Only the name gives way when the numbers of a row are very large: it ends in an ellipsis.
+			name.setMinimumSize(new Dimension(0, metrics.getHeight()));
+			line.setLayout(new BoxLayout(line, BoxLayout.X_AXIS));
+			line.setOpaque(false);
+			line.add(level);
+			line.add(levelUp);
+			line.add(Box.createHorizontalStrut(GAP));
+			line.add(name);
+			// The line is as tall as the row, and BoxLayout puts its labels in the middle of it.
+			add(line, BorderLayout.CENTER);
 
-			JPanel top = line();
-			JPanel left = new JPanel(new BorderLayout(6, 0));
-			left.setOpaque(false);
-			left.add(level, BorderLayout.WEST);
-			left.add(name, BorderLayout.CENTER);
-			top.add(left, BorderLayout.CENTER);
-			top.add(rank, BorderLayout.EAST);
-			JPanel bottom = line();
-			bottom.add(xp, BorderLayout.CENTER);
-			bottom.add(gain, BorderLayout.EAST);
-
-			JPanel lines = new JPanel(new GridLayout(2, 1));
-			lines.setOpaque(false);
-			lines.add(top);
-			lines.add(bottom);
-			add(lines, BorderLayout.CENTER);
+			JPanel numbers = new JPanel(new GridLayout(2, 1));
+			numbers.setOpaque(false);
+			for (JLabel number : new JLabel[]{gain, xp})
+			{
+				number.setHorizontalAlignment(SwingConstants.RIGHT);
+				numbers.add(number);
+			}
+			add(numbers, BorderLayout.EAST);
 		}
 
-		void show(@Nullable Skill entry, @Nullable Long gain)
+		void show(PlayerView view, HiscoreSkill skill)
 		{
-			level.setText(entry == null ? "–" : String.valueOf(entry.getLevel()));
-			xp.setText(entry == null ? "–" : full(entry.getExperience()) + " xp");
-			rank.setText(entry == null || entry.getRank() <= 0 ? "" : "#" + full(entry.getRank()));
-			String plus = plus(gain, TrackerPanel::full);
-			this.gain.setText(plus.isEmpty() ? "" : plus + " xp");
+			// The numbers at the end of the period: the newest for the period that holds today.
+			Skill entry = view.getEnd().get(skill);
+			Skill start = view.getStart() == null ? null : view.getStart().get(skill);
+			level.setText(entry == null ? "–" : String.valueOf(start != null && start.getLevel() < entry.getLevel() ? start.getLevel() : entry.getLevel()));
+			boolean up = entry != null && start != null && start.getLevel() < entry.getLevel();
+			levelUp.setIcon(up ? LEVEL_UP : null);
+			levelUp.setText(up ? String.valueOf(entry.getLevel()) : "");
+			levelUp.setBorder(new EmptyBorder(0, up ? 4 : 0, 0, 0));
+			fullXp = entry == null ? "–" : full(entry.getExperience()) + " xp";
+			shortXp = entry == null ? "–" : brief(entry.getExperience()) + " xp";
+			String plus = plus(view.getGains().get(skill), TrackerPanel::full);
+			fullGain = plus.isEmpty() ? "" : plus + " xp";
+			String shortPlus = plus(view.getGains().get(skill), TrackerPanel::brief);
+			shortGain = shortPlus.isEmpty() ? "" : shortPlus + " xp";
+			gain.setText(fullGain);
+			xp.setText(fullXp);
+			// The exact numbers, also for a row that shows them short.
+			Skill now = view.getLatest().get(skill);
+			Long gained = view.getGains().get(skill);
+			String period = title(view).toLowerCase(Locale.ROOT);
+			setToolTipText(entry == null ? "<html>" + skill.getName() + "<br>Not ranked</html>"
+				: "<html>" + skill.getName() + "<br>Level " + entry.getLevel() + " · " + full(entry.getExperience()) + " XP"
+				+ (now != null && now.getRank() > 0 ? "<br>Rank #" + full(now.getRank()) : "")
+				+ "<br>" + (gained != null && gained > 0 ? "+" + full(gained) + " XP " + period : "No gain " + period) + "</html>");
+		}
+
+		/** The numbers are in full when they leave the level, the new level and the whole name room. */
+		@Override
+		public void doLayout()
+		{
+			Insets insets = getInsets();
+			int room = getWidth() - insets.left - insets.right - icon.getPreferredSize().width - 2 * GAP - line.getPreferredSize().width;
+			FontMetrics metrics = xp.getFontMetrics(xp.getFont());
+			boolean fits = Math.max(metrics.stringWidth(fullGain), metrics.stringWidth(fullXp)) <= room;
+			gain.setText(fits ? fullGain : shortGain);
+			xp.setText(fits ? fullXp : shortXp);
+			super.doLayout();
 		}
 	}
 
