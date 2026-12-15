@@ -99,7 +99,9 @@ public class TrackerPanelTest
 
 	private enum State
 	{
-		SAMPLE, NO_GAIN, RECORD
+		SAMPLE, NO_GAIN, RECORD,
+		/** A year of a 200M skill and of skills from level 10 and 50 to 99. */
+		BIG_YEAR
 	}
 
 	@BeforeClass
@@ -123,7 +125,13 @@ public class TrackerPanelTest
 			panel.show(view(state));
 			paint(panel);
 
-			assertEquals(state.name(), Collections.emptyList(), cutOff(panel));
+			// With the largest numbers everywhere, the names after them end in an ellipsis, and no number is cut.
+			List<String> cut = cutOff(panel);
+			if (state == State.RECORD)
+			{
+				cut.removeIf(text -> !text.matches("[+-]?[0-9][0-9.,kMB]*( xp| XP)? needs.*"));
+			}
+			assertEquals(state.name(), Collections.emptyList(), cut);
 		}
 	}
 
@@ -138,6 +146,107 @@ public class TrackerPanelTest
 		assertSequence(texts, "99", "Attack", "13,401,234 xp", "99", "Defence");
 		assertFalse(texts.toString(), texts.stream().anyMatch(text -> text.startsWith("#") && !text.startsWith("#45,000")));
 		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
+	}
+
+	@Test
+	public void aSkillOfAnEarlierPeriodShowsItsLevelsAndXpAtTheEndOfThatPeriod() throws Exception
+	{
+		Map<HiscoreSkill, Skill> now = new EnumMap<>(HiscoreSkill.class);
+		now.put(HiscoreSkill.PRAYER, skill(1000, 8_771_558));
+		Map<HiscoreSkill, Skill> then = new EnumMap<>(HiscoreSkill.class);
+		then.put(HiscoreSkill.PRAYER, skill(-1, 5_346_332));
+		Map<HiscoreSkill, Skill> before = new EnumMap<>(HiscoreSkill.class);
+		before.put(HiscoreSkill.PRAYER, skill(-1, 4_385_776));
+		Map<HiscoreSkill, Long> gains = Collections.singletonMap(HiscoreSkill.PRAYER, 960_556L);
+		TrackerPanel panel = panel();
+		panel.show(new PlayerView("Tin Whistle", HiscoreEndpoint.IRONMAN, PlayerView.Span.WEEK, 1, TODAY.minusDays(13), TODAY.minusDays(7), true,
+			new Snapshot(now), new Snapshot(before), new Snapshot(then), new EnumMap<>(gains)));
+
+		List<String> skills = texts(panel).subList(texts(panel).indexOf("▾ Skills"), texts(panel).size());
+		assertSequence(skills, "88", "90", "Prayer", "+960,556 xp", "5,346,332 xp");
+		assertFalse(skills.toString(), skills.contains("95"));
+	}
+
+	@Test
+	public void everyNumberFitsInTheWidthOfThePanel() throws Exception
+	{
+		for (State state : State.values())
+		{
+			TrackerPanel panel = panel();
+			panel.show(view(state));
+			paint(panel);
+			javax.swing.JViewport viewport = (javax.swing.JViewport) all(panel).stream().filter(javax.swing.JViewport.class::isInstance).findFirst().orElseThrow();
+			int right = x(panel, viewport) + viewport.getWidth();
+			for (JLabel label : labels(panel))
+			{
+				if (label.getText() != null && label.getText().matches(".*[0-9].*") && SwingUtilities.isDescendingFrom(label, viewport))
+				{
+					assertTrue(state + ": " + label.getText() + " ends at " + (x(panel, label) + label.getWidth()) + " past " + right,
+						x(panel, label) + label.getWidth() <= right);
+				}
+			}
+			// A number is never cut; a long text after it, such as the name of a clue tier, may end in an ellipsis.
+			assertEquals(state.name(), Collections.emptyList(),
+				cutOff(panel).stream().filter(cut -> cut.matches("[+-]?[0-9][0-9.,kMB]*( xp| XP)? needs.*")).collect(Collectors.toList()));
+		}
+	}
+
+	@Test
+	public void theTypeOfATrackedNameIsNotKeptForAnotherName() throws Exception
+	{
+		settings.values.put(Tracker.ROSTER_KEY + "Bob", "ULTIMATE_IRONMAN");
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+
+		type(panel, "Bob");
+		type(panel, "Bobby");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		assertEquals("NORMAL", settings.get(Tracker.ROSTER_KEY + "Bobby"));
+
+		type(panel, "Zed");
+		click(panel, "Ironman");
+		click(panel, "Cancel");
+		type(panel, "Amy");
+		click(panel, "Add");
+		scheduler.runAll();
+		settle();
+		assertEquals("NORMAL", settings.get(Tracker.ROSTER_KEY + "Amy"));
+	}
+
+	@Test
+	public void saveWithTheSameTypeShowsThePlayer() throws Exception
+	{
+		for (String name : new String[]{"Alpha", "Framed", "Zulu"})
+		{
+			settings.values.put(Tracker.ROSTER_KEY + name, "NORMAL");
+		}
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		assertEquals("Alpha", picker(panel).getSelectedItem());
+
+		type(panel, "framed");
+		click(panel, "Save");
+		scheduler.runAll();
+		settle();
+		assertEquals("Framed", picker(panel).getSelectedItem());
+	}
+
+	@Test
+	public void aNameTypedBeforeTheRosterHasItBecomesASave() throws Exception
+	{
+		TrackerPanel panel = panel(Runnable::run);
+		scheduler.runAll();
+		settle();
+		type(panel, "Zoe");
+		assertTrue(texts(panel).contains("Add Zoe as"));
+
+		SwingUtilities.invokeAndWait(() -> panel.players(Collections.singletonMap("Zoe", HiscoreEndpoint.IRONMAN)));
+		settle();
+		assertSequence(texts(panel), "Account type of Zoe", "Normal", "Ironman", "Hardcore", "Ultimate", "Also a hardcore who has died.", "Save");
 	}
 
 	@Test
@@ -287,13 +396,13 @@ public class TrackerPanelTest
 		TrackerPanel panel = panel();
 		panel.show(view(State.SAMPLE));
 
-		button(panel, "▾ Skills").doClick();
-		button(panel, "▾ Activities").doClick();
+		click(panel, "▾ Skills");
+		click(panel, "▾ Activities");
 		assertSequence(texts(panel), "▸ Skills", "Level · gained · XP", "▾ Bosses");
 		assertSequence(texts(panel), "▸ Activities", "Score · gained");
 		assertFalse(texts(panel).contains("LMS"));
 
-		button(panel, "▸ Skills").doClick();
+		click(panel, "▸ Skills");
 		assertSequence(texts(panel), "▾ Skills", "Level · gained · XP", "99", "Attack");
 	}
 
@@ -706,6 +815,19 @@ public class TrackerPanelTest
 			entries.put(HiscoreSkill.SOUL_WARS_ZEAL, new Skill(1000, 1_150, -1));
 			entries.put(HiscoreSkill.COLOSSEUM_GLORY, new Skill(1000, 8_400, -1));
 			entries.put(HiscoreSkill.COLLECTIONS_LOGGED, new Skill(1000, 604, -1));
+		}
+		if (state == State.BIG_YEAR)
+		{
+			entries.put(HiscoreSkill.ATTACK, skill(1, 200_000_000));
+			entries.put(HiscoreSkill.WOODCUTTING, skill(9, 99_999_999));
+			entries.put(HiscoreSkill.CONSTRUCTION, skill(12_000, 13_034_431));
+			entries.put(HiscoreSkill.FIREMAKING, skill(13_000, 13_101_500));
+			gains.put(HiscoreSkill.ATTACK, 50_000_000L);
+			gains.put(HiscoreSkill.WOODCUTTING, 60_000_000L);
+			// From level 10, and from level 50.
+			gains.put(HiscoreSkill.CONSTRUCTION, 13_034_431L - 1_154L);
+			gains.put(HiscoreSkill.FIREMAKING, 13_101_500L - 101_333L);
+			gains.put(HiscoreSkill.OVERALL, gains.values().stream().mapToLong(Long::longValue).sum());
 		}
 		if (state == State.SAMPLE)
 		{
