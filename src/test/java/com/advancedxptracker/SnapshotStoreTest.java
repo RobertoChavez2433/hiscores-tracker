@@ -245,6 +245,26 @@ public class SnapshotStoreTest
 	}
 
 	@Test
+	public void aFileWithADayOrANumberThatCannotBeReadIsMovedAsideAndTheNextLookupIsKept() throws IOException
+	{
+		Files.createDirectories(dir.toPath());
+		File file = new File(dir, "test_player.json");
+		for (String json : new String[]{
+			"{\"days\":{\"yesterday\":{\"ATTACK\":1000}}}",
+			"{\"days\":{\"2026-12-11\":{\"ATTACK\":\"lots\"}}}",
+			"{\"days\":{\"2026-12-11\":null}}",
+			"{\"start\":{\"day\":\"nope\",\"numbers\":{}},\"days\":{\"2026-12-11\":{\"ATTACK\":1000}}}"})
+		{
+			Files.write(file.toPath(), json.getBytes(StandardCharsets.UTF_8));
+			SnapshotStore store = store();
+
+			assertTrue(json, store.record(PLAYER, snapshot(1000, 50_000L, 12)));
+			assertEquals(json, snapshot(1000, 50_000L, 12), store().latest(PLAYER));
+			assertTrue(json, new File(dir, "test_player.json.bad").delete());
+		}
+	}
+
+	@Test
 	public void aNameThatRuneLiteNoLongerKnowsIsSkipped() throws IOException
 	{
 		Files.createDirectories(dir.toPath());
