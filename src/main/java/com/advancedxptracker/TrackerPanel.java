@@ -95,8 +95,6 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 	private static final int ICON = 16;
 	/** The icon of a skill and of a boss. */
 	private static final int BIG_ICON = 20;
-	/** The most rows of the summary. The rest are counted on one more row. */
-	private static final int SUMMARY_ROWS = 10;
 	/** The account types that a player can be added with, with the icons of the Hiscore plugin of RuneLite. */
 	private static final Map<HiscoreEndpoint, ImageIcon> TYPES = new EnumMap<>(HiscoreEndpoint.class);
 	/** The arrow of a level gained. It is drawn because the arrow of the RuneScape font sits below the middle of the line. */
@@ -581,7 +579,7 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 		total.setForeground(xp.isEmpty() ? ColorScheme.LIGHT_GRAY_COLOR : GAIN);
 	}
 
-	/** Up to ten rows of what changed, the gains in one column, then a count of the rest. */
+	/** A row for each entry that changed, the gains in one column. */
 	private static void changes(JPanel rows, List<HiscoreSkill> changed, String title, BiFunction<HiscoreSkill, JLabel, JPanel> change)
 	{
 		rows.removeAll();
@@ -593,19 +591,13 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			return;
 		}
 		List<JLabel> gains = new ArrayList<>();
-		for (HiscoreSkill skill : changed.subList(0, Math.min(SUMMARY_ROWS, changed.size())))
+		for (HiscoreSkill skill : changed)
 		{
 			JLabel gain = label(FontManager.getRunescapeFont(), GAIN);
 			gains.add(gain);
 			rows.add(change.apply(skill, gain));
 		}
 		column(gains);
-		if (changed.size() > SUMMARY_ROWS)
-		{
-			JLabel more = label(FontManager.getRunescapeFont(), ColorScheme.LIGHT_GRAY_COLOR);
-			more.setText("+ " + (changed.size() - SUMMARY_ROWS) + " more");
-			rows.add(row(more));
-		}
 	}
 
 	/**
@@ -1152,7 +1144,8 @@ class TrackerPanel extends PluginPanel implements Tracker.Listener
 			level.setText(entry == null ? "–" : String.valueOf(entry.getLevel()));
 			xp.setText(entry == null ? "–" : full(entry.getExperience()));
 			rank.setText(entry == null || entry.getRank() <= 0 ? "" : "#" + full(entry.getRank()));
-			this.gain.setText(plus(gain, TrackerPanel::full));
+			String plus = plus(gain, TrackerPanel::full);
+			this.gain.setText(plus.isEmpty() ? "" : plus + " xp");
 		}
 	}
 

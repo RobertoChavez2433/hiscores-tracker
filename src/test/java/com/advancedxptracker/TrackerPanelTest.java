@@ -132,7 +132,7 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910", "+722,400", "90", "Prayer");
+		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910", "+722,400 xp", "90", "Prayer");
 		assertSequence(texts, "Attack", "#12,000", "13,401,234", "99", "Defence");
 		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
 	}
@@ -214,22 +214,24 @@ public class TrackerPanelTest
 
 		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
 		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
-		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+ 1 more", "▾ Skills");
+		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+5", "604 Coll. log", "▾ Skills");
 
 		panel.show(view(State.NO_GAIN));
 		assertSequence(texts(panel), "No XP gained", "No gains this week", "▾ Skills");
 	}
 
 	@Test
-	public void theSummaryShowsTenRowsAndCountsTheRest() throws Exception
+	public void theSummaryShowsEveryRow() throws Exception
 	{
 		TrackerPanel panel = panel();
 		panel.show(view(State.RECORD));
 		List<String> texts = texts(panel);
 		List<String> summary = texts.subList(texts.indexOf("+4.80B XP") + 1, texts.indexOf("▾ Skills"));
 
-		assertEquals(summary.toString(), 10, summary.stream().filter(text -> text.startsWith("+200,000,000")).count());
-		assertEquals("+ " + (HiscoreSkill.values().length - 1 - 10) + " more", summary.get(summary.size() - 1));
+		long skills = Arrays.stream(HiscoreSkill.values()).filter(skill -> skill.getType() == HiscoreSkillType.SKILL).count();
+		assertEquals(summary.toString(), skills, summary.stream().filter("+200,000,000"::equals).count());
+		assertEquals(summary.toString(), HiscoreSkill.values().length - 1 - skills, summary.stream().filter("+99.9k"::equals).count());
+		assertFalse(summary.toString(), summary.stream().anyMatch(text -> text.endsWith(" more")));
 	}
 
 	@Test
