@@ -128,15 +128,35 @@ public class TrackerPanelTest
 	}
 
 	@Test
-	public void eachSkillShowsItsLevelNameRankExactXpAndGain() throws Exception
+	public void eachSkillShowsItsLevelNameGainAndExactXpAndNoRank() throws Exception
 	{
 		TrackerPanel panel = panel();
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "98", "Ranged", "#43,676", "12,632,910 xp", "+722,400 xp", "90", "Prayer");
-		assertSequence(texts, "Attack", "#12,000", "13,401,234 xp", "99", "Defence");
+		assertSequence(texts, "98", "Ranged", "+722,400 xp", "12,632,910 xp", "88", "90", "Prayer", "+600,000 xp", "5,440,829 xp");
+		assertSequence(texts, "99", "Attack", "13,401,234 xp", "99", "Defence");
+		assertFalse(texts.toString(), texts.stream().anyMatch(text -> text.startsWith("#") && !text.startsWith("#45,000")));
 		assertTrue(texts.contains("Total 2,104 · 230M XP · #45,000"));
+	}
+
+	@Test
+	public void theNewLevelsOfTheSummaryStartOnOneEdge() throws Exception
+	{
+		TrackerPanel panel = panel();
+		panel.show(view(State.SAMPLE));
+		paint(panel);
+
+		List<JLabel> summary = between(panel, "6 – 12 Dec", "▾ Skills");
+		Set<Integer> starts = new HashSet<>();
+		for (JLabel label : summary)
+		{
+			if (label.getIcon() != null && label.getText().matches("[0-9]+"))
+			{
+				starts.add(x(panel, label) + label.getIcon().getIconWidth() + label.getIconTextGap());
+			}
+		}
+		assertEquals(starts.toString(), 1, starts.size());
 	}
 
 	@Test
@@ -150,7 +170,15 @@ public class TrackerPanelTest
 
 			assertColumn(state + " summary", panel, filter(between(panel, "6 – 12 Dec", "▾ Skills"), "\\+[0-9.,kMB]+"));
 			List<JLabel> skills = between(panel, "▾ Skills", "▾ Bosses");
-			assertColumn(state + " skills", panel, filter(skills, "[#+].*"));
+			// The gain and the total XP of each skill end on the right edge of the rows.
+			Set<Integer> ends = new HashSet<>();
+			for (JLabel cell : filter(skills, "[+0-9].* xp"))
+			{
+				Insets insets = cell.getInsets();
+				ends.add(x(panel, cell) + cell.getWidth() - insets.right);
+				assertEquals(state + " " + cell.getText(), javax.swing.SwingConstants.RIGHT, cell.getHorizontalAlignment());
+			}
+			assertEquals(state + " skills " + ends, 1, ends.size());
 			for (String[] section : new String[][]{{"▾ Clues", "▾ Activities"}, {"▾ Activities", null}})
 			{
 				List<JLabel> rows = between(panel, section[0], section[1]);
@@ -214,7 +242,7 @@ public class TrackerPanelTest
 		panel.show(view(State.SAMPLE));
 		List<String> texts = texts(panel);
 
-		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
+		assertSequence(texts, "+1.28M XP", "+722,400", "XP · lvl 98", "+600,000", "XP · lvl 88", "90", "+240,800", "XP · lvl 99", "+188,300", "XP · lvl 94", "95");
 		assertSequence(texts, "+41,200", "XP · lvl 99", "+1,450", "104k kills", "+140", "1,260 kills", "+3", "212 kills");
 		assertSequence(texts, "+2", "318 All clues", "+2", "57 Elite clues", "+5", "604 Coll. log", "▾ Skills");
 
@@ -261,12 +289,12 @@ public class TrackerPanelTest
 
 		button(panel, "▾ Skills").doClick();
 		button(panel, "▾ Activities").doClick();
-		assertSequence(texts(panel), "▸ Skills", "Level · XP · Rank", "▾ Bosses");
+		assertSequence(texts(panel), "▸ Skills", "Level · gained · XP", "▾ Bosses");
 		assertSequence(texts(panel), "▸ Activities", "Score · gained");
 		assertFalse(texts(panel).contains("LMS"));
 
 		button(panel, "▸ Skills").doClick();
-		assertSequence(texts(panel), "▾ Skills", "Level · XP · Rank", "99", "Attack");
+		assertSequence(texts(panel), "▾ Skills", "Level · gained · XP", "99", "Attack");
 	}
 
 	@Test
@@ -428,6 +456,20 @@ public class TrackerPanelTest
 		assertEquals("IRONMAN", settings.get(Tracker.ROSTER_KEY + "Framed"));
 		assertEquals("Framed", picker(panel).getSelectedItem());
 		assertEquals(1, picker(panel).getItemCount());
+	}
+
+	/** Paints the panel with gains, a level-up and no gains, to {@code build/skills}. */
+	@Test
+	public void paintTheSkills() throws Exception
+	{
+		java.io.File dir = new java.io.File("build/skills");
+		assertTrue(dir.isDirectory() || dir.mkdirs());
+		for (State state : State.values())
+		{
+			TrackerPanel panel = panel();
+			panel.show(view(state));
+			javax.imageio.ImageIO.write(paint(panel), "png", new java.io.File(dir, state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+		}
 	}
 
 	/** Paints each step of adding a player, and of changing the type of one, to {@code build/add-player}. */
@@ -669,6 +711,8 @@ public class TrackerPanelTest
 		{
 			gains.put(HiscoreSkill.OVERALL, 1_284_300L);
 			gains.put(HiscoreSkill.RANGED, 722_400L);
+			// From level 88 to 90.
+			gains.put(HiscoreSkill.PRAYER, 600_000L);
 			gains.put(HiscoreSkill.HITPOINTS, 240_800L);
 			gains.put(HiscoreSkill.SLAYER, 188_300L);
 			gains.put(HiscoreSkill.HERBLORE, 91_600L);
